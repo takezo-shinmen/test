@@ -1,9 +1,7 @@
-fastapi
-uvicorn
-pydantic
-pydantic-settings
-python-multipart
-kyber-py
-dilithium-py
-bcrypt
-cryptography
+fastapi>=0.110
+uvicorn[standard]>=0.29
+kyber-py>=1.0          # ML-KEM (FIPS 203) - pure Python
+dilithium-py>=1.2      # ML-DSA (FIPS 204) - pure Python
+cryptography>=42.0     # AES-256-GCM + HKDF-SHA256
+pytest>=8.0
+httpx>=0.27            # IPFS HTTP calls + FastAPI TestClient

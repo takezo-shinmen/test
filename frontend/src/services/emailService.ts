@@ -1,4 +1,4 @@
-import type { Account, Email } from '../types';
+import type { Account, CryptoInfo, Email, EnvelopeInspection } from '../types';
 
 const API_BASE = import.meta.env.VITE_API_BASE || 'http://localhost:8000';
 
@@ -121,11 +121,44 @@ export const emailService = {
     }
   },
 
-  async fetchPublicKeys(email: string): Promise<{ kyber_pub: string; dili_pub: string } | null> {
+  async fetchPublicKeys(email: string): Promise<{ kyber_pub: string; dili_pub: string; ipfs_cid: string } | null> {
     try {
       const res = await fetch(`${API_BASE}/public-keys/${encodeURIComponent(email)}`);
       if (!res.ok) return null;
       return await res.json();
+    } catch {
+      return null;
+    }
+  },
+
+  /** Show what actually travelled for one message: KEM ct, nonce, encrypted body, signature. */
+  async inspectEmail(emailId: string, token: string): Promise<EnvelopeInspection | null> {
+    try {
+      const res = await fetch(`${API_BASE}/emails/${encodeURIComponent(emailId)}/inspect`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      return res.ok ? ((await res.json()) as EnvelopeInspection) : null;
+    } catch {
+      return null;
+    }
+  },
+
+  async markRead(emailId: string, token: string): Promise<void> {
+    try {
+      await fetch(`${API_BASE}/emails/${encodeURIComponent(emailId)}/read`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+    } catch {
+      /* best effort */
+    }
+  },
+
+  async fetchCryptoInfo(): Promise<CryptoInfo | null> {
+    try {
+      const res = await fetch(`${API_BASE}/crypto/info`);
+      return res.ok ? ((await res.json()) as CryptoInfo) : null;
     } catch {
       return null;
     }

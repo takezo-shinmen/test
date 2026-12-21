@@ -32,6 +32,29 @@ export interface Account {
   color?: string;
 }
 
+/** One piece of the wire format returned by POST /emails/:id/inspect */
+export interface EnvelopePart {
+  name: 'kem_ciphertext' | 'nonce' | 'encrypted_body' | 'signature';
+  bytes: number;
+  hex: string;
+  note: string;
+}
+
+export interface EnvelopeInspection {
+  headers: { from: string; to: string; subject: string; message_id: string; timestamp: string; copy: 'recipient' | 'sender' };
+  signature_valid: boolean;
+  parts: EnvelopePart[];
+}
+
+/** GET /crypto/info */
+export interface CryptoInfo {
+  kem: { name: 'ML-KEM-768'; standard: string; formerly: string; purpose: string };
+  dsa: { name: 'ML-DSA-65'; standard: string; formerly: string; purpose: string };
+  symmetric: string;
+  kdf: string;
+  sizes_bytes: Record<string, number>;
+}
+
 export interface EmailCategory {
   key: string;
   label: string;
