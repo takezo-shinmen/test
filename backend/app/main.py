@@ -2,13 +2,16 @@
 from __future__ import annotations
 
 import base64
+import json
 import re
 import sqlite3
 import uuid
 from datetime import datetime, timezone
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import ipfs, keystore, pqc
@@ -20,6 +23,22 @@ from .sessions import RateLimiter, Session, SessionStore
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 b64 = lambda b: base64.b64encode(b).decode()
 now_iso = lambda: datetime.now(timezone.utc).isoformat()
+# The only cleartext in a published envelope: no addresses, no subject.
+PUBLIC_HEADER = pqc.canonical_headers(v="2")
+PARTS = ("headers", "kem_ct", "nonce", "body_ct", "signature")
+
+
+def pack(e: pqc.Envelope) -> bytes:
+    return json.dumps({k: b64(getattr(e, k)) for k in PARTS}, sort_keys=True).encode()
+
+
+def load_envelope(cid: str) -> pqc.Envelope:
+    raw = ipfs.fetch_blob(cid)
+    try:
+        j = json.loads(raw)
+        return pqc.Envelope(**{k: base64.b64decode(j[k], validate=True) for k in PARTS})
+    except Exception:
+        raise IPFSError("stored message is malformed") from None
 
 
 # ---------------------------------------------------------------- schemas ---
@@ -63,6 +82,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         CORSMiddleware, allow_origins=settings.allowed_origins,
         allow_credentials=True, allow_methods=["*"], allow_headers=["*"],
     )
+
+    @app.exception_handler(RequestValidationError)
+    def invalid(_: Request, exc: RequestValidationError):
+        # The UI shows `detail` as text, so it must be a string rather than a list.
+        msg = "; ".join(f"{e['loc'][-1]}: {e['msg']}" for e in exc.errors())
+        return JSONResponse({"detail": msg}, status_code=422)
 
     def current(authorization: str | None = Header(None)) -> tuple[str, Session]:
         if not authorization or not authorization.lower().startswith("bearer "):
@@ -234,45 +259,58 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         plaintext = body.body.encode("utf-8")
 
         def envelope(copy: str, kem_pub: bytes) -> pqc.Envelope:
-            headers = pqc.canonical_headers(
-                **{"from": sender, "to": rcpt, "subject": body.subject,
-                   "message_id": message_id, "timestamp": ts, "copy": copy})
-            return pqc.seal(s.dsa_priv, kem_pub, headers, plaintext)
+            # from / to / subject travel inside the ciphertext, and are signed with it
+            inner = json.dumps({"from": sender, "to": rcpt, "subject": body.subject, "body": body.body,
+                                "message_id": message_id, "timestamp": ts, "copy": copy}).encode("utf-8")
+            return pqc.seal(s.dsa_priv, kem_pub, PUBLIC_HEADER, inner)
 
         env_in = envelope("recipient", r_kem)   # Bob can read it
         env_out = envelope("sender", me_kem)    # Alice can re-read her Sent folder
+        try:
+            cid_in = ipfs.upload_blob(pack(env_in))
+            cid_out = ipfs.upload_blob(pack(env_out))
+        except IPFSError as e:
+            raise HTTPException(502, f"Could not publish the message to IPFS: {e}")
 
         with db.conn() as c:
-            for owner, folder, e, read in ((rcpt, "inbox", env_in, 0), (sender, "sent", env_out, 1)):
+            for owner, folder, cid, read in ((rcpt, "inbox", cid_in, 0), (sender, "sent", cid_out, 1)):
                 c.execute(
-                    "INSERT INTO mailbox (message_id,owner,folder,headers,kem_ct,nonce,body_ct,signature,is_read,created_at)"
-                    " VALUES (?,?,?,?,?,?,?,?,?,?)",
-                    (message_id, owner, folder, e.headers, e.kem_ct, e.nonce, e.body_ct, e.signature, read, ts))
-        return {"success": True, "id": message_id,
+                    "INSERT INTO mailbox (message_id,owner,folder,sender,cid,is_read,created_at) VALUES (?,?,?,?,?,?,?)",
+                    (message_id, owner, folder, sender, cid, read, ts))
+        return {"success": True, "id": message_id, "cid": cid_in,
                 "wire": {"kem_ciphertext": len(env_in.kem_ct), "nonce": len(env_in.nonce),
                          "encrypted_body": len(env_in.body_ct), "signature": len(env_in.signature)}}
 
     # ----------------------------------------------------------- receive ----
     def open_row(c, row, s: Session) -> dict:
-        env = pqc.Envelope(row["headers"], row["kem_ct"], row["nonce"], row["body_ct"], row["signature"])
-        h = env.header_dict()
-        sender = user_row(c, h["from"])
-        verified, text = False, "[Signature verification failed - content withheld]"
+        sender = user_row(c, row["sender"])
+        verified, mail = False, {}
+        note = "[Signature verification failed - content withheld]"
         if sender:
             try:
+                env = load_envelope(row["cid"])
                 sender_dsa = fetch_keys_from_ipfs(sender["ipfs_cid"]).dilithium
-                text = pqc.open_envelope(sender_dsa, s.kem_priv, env).decode("utf-8")
-                verified = True
+                inner = json.loads(pqc.open_envelope(sender_dsa, s.kem_priv, env))
+                expected = {"from": row["sender"], "message_id": row["message_id"],
+                            "copy": "recipient" if row["folder"] == "inbox" else "sender"}
+                if row["folder"] == "inbox":
+                    expected["to"] = row["owner"]
+                if all(inner.get(k) == v for k, v in expected.items()):
+                    mail, verified = inner, True
+                else:
+                    note = "[Message does not belong in this mailbox - content withheld]"
             except IPFSError:
-                text = "[Sender's public key could not be fetched from IPFS - content withheld]"
+                note = "[Message or sender key could not be fetched from IPFS - content withheld]"
             except pqc.SignatureInvalid:
                 pass
             except pqc.DecryptionFailed:
-                text = "[Decryption failed]"
+                note = "[Decryption failed]"
+        text = mail.get("body", note)
         return {
-            "id": row["message_id"], "from": h["from"], "to": h["to"], "subject": h["subject"],
+            "id": row["message_id"], "from": row["sender"],
+            "to": mail.get("to", row["owner"]), "subject": mail.get("subject", "(unavailable)"),
             "preview": (text[:90] + "…") if len(text) > 90 else text,
-            "time": h["timestamp"], "read": bool(row["is_read"]),
+            "time": row["created_at"], "read": bool(row["is_read"]), "cid": row["cid"],
             "encrypted": True, "verified": verified, "body": text, "attachment": False,
         }
 
@@ -315,21 +353,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                             (s.email, email_id)).fetchone()
             if not row:
                 raise HTTPException(404, "Email not found")
-            env = pqc.Envelope(row["headers"], row["kem_ct"], row["nonce"], row["body_ct"], row["signature"])
-            sender = user_row(c, env.header_dict()["from"])
+            sender = user_row(c, row["sender"])
         try:
+            env = load_envelope(row["cid"])
             sig_ok = bool(sender and pqc.verify(fetch_keys_from_ipfs(sender["ipfs_cid"]).dilithium, env))
-        except IPFSError:
-            sig_ok = False
+        except IPFSError as e:
+            raise HTTPException(502, f"Could not fetch the message from IPFS: {e}")
         part = lambda name, b, note: {"name": name, "bytes": len(b), "hex": b[:12].hex() + "…", "note": note}
         return {
             "headers": env.header_dict(),
+            "cid": row["cid"],
             "signature_valid": sig_ok,
             "parts": [
                 part("kem_ciphertext", env.kem_ct, "ML-KEM-768: only the recipient's private key can open this"),
                 part("nonce", env.nonce, "AES-GCM nonce, random per message"),
-                part("encrypted_body", env.body_ct, "AES-256-GCM: body + 16-byte authentication tag"),
-                part("signature", env.signature, "ML-DSA-65 over headers + kem_ct + nonce + body_ct"),
+                part("encrypted_body", env.body_ct, "AES-256-GCM: from, to, subject, body + 16-byte authentication tag"),
+                part("signature", env.signature, "ML-DSA-65 over public header + kem_ct + nonce + body_ct"),
             ],
         }
 

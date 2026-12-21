@@ -62,8 +62,6 @@ export function EmailList() {
     const inboxEmails = [...(inboxResult.emails || [])];
     const sentEmails = sentResult.emails || [];
 
-    emailService.fetchImapEmails(acc);
-
     setEmails({
       inbox: inboxEmails,
       all: [...inboxEmails, ...sentEmails],
@@ -293,7 +291,7 @@ export function EmailList() {
               <div className="dropdown-footer">
                 <span className="footer-status">
                   <span className="pulse-dot sm" />
-                  256-qubit encrypted
+                  ML-KEM-768 encrypted
                 </span>
               </div>
             </div>

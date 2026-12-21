@@ -73,10 +73,10 @@ export function EmailDetail() {
         <div className="det-body">
           {selectedEmail?.encrypted && (
             <p className="qkd-badge" role="status">
-              {selectedEmail.verified ? '🔐 Quantum Encrypted & Signature Verified' : '🔐 Quantum Encrypted'}
+              {selectedEmail.verified ? '🔐 Post-Quantum Encrypted & Signature Verified' : '⚠ Not verified'}
             </p>
           )}
-          <p>{(selectedEmail?.body || selectedEmail?.preview)}</p>
+          <p style={{ whiteSpace: 'pre-wrap' }}>{(selectedEmail?.body || selectedEmail?.preview)}</p>
         </div>
         <div className="det-actions">
           <button className="btn-prime sm" onClick={handleReply} aria-label="Reply to email">

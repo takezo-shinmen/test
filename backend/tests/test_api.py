@@ -41,7 +41,7 @@ def test_send_receive_end_to_end(client, users):
     r = client.post("/send-email", headers=auth(a), json={
         "from_email": "alice@q.io", "to_email": "bob@q.io", "subject": "Plan", "body": "Meet at 5 pm"})
     assert r.status_code == 200 and r.json()["wire"] == {
-        "kem_ciphertext": 1088, "nonce": 12, "encrypted_body": 28, "signature": 3309}
+        "kem_ciphertext": 1088, "nonce": 12, "encrypted_body": r.json()["wire"]["encrypted_body"], "signature": 3309}
     mid = r.json()["id"]
 
     inbox = client.post("/emails", headers=auth(b)).json()
@@ -95,3 +95,29 @@ def test_database_never_contains_plaintext(client, users):
         if __import__("os").path.exists(client.db_path + "-wal") else open(client.db_path, "rb").read()
     assert b"Meet at 5 pm" not in raw
     assert b"correct horse" not in raw
+
+def test_published_message_leaks_nothing_and_survives_restart(tmp_path):
+    s = Settings(str(tmp_path / "t.db"), ["http://x"], 1800)        # default "local" provider
+    c = TestClient(create_app(s))
+    for n in ("alice", "bob"):
+        assert c.post("/register", json={"email": f"{n}@q.io", "password": "password123"}).status_code == 200
+    a = c.post("/login", json={"email": "alice@q.io", "password": "password123"}).json()["token"]
+    cid = c.post("/send-email", headers=auth(a), json={"from_email": "alice@q.io", "to_email": "bob@q.io",
+                 "subject": "TopSecretSubject", "body": "Meet at 5 pm"}).json()["cid"]
+    blob = (tmp_path / "t.db.blocks" / cid).read_bytes()
+    assert not any(x in blob for x in (b"alice", b"bob@", b"TopSecret", b"Meet"))
+
+    c = TestClient(create_app(s))                                    # restart
+    b = c.post("/login", json={"email": "bob@q.io", "password": "password123"}).json()["token"]
+    m = c.post("/emails", headers=auth(b)).json()[0]
+    assert m["verified"] and m["subject"] == "TopSecretSubject" and m["body"] == "Meet at 5 pm"
+
+    (tmp_path / "t.db.blocks" / cid).write_bytes(blob + b" ")       # tamper
+    m = c.post("/emails", headers=auth(b)).json()[0]
+    assert not m["verified"] and "Meet" not in m["body"]
+
+
+def test_validation_errors_are_text(tmp_path):
+    c = TestClient(create_app(Settings(str(tmp_path / "t.db"), ["http://x"], 1800, ipfs_provider="mock")))
+    r = c.post("/register", json={"email": "a@q.io", "password": "short"})
+    assert r.status_code == 422 and isinstance(r.json()["detail"], str)

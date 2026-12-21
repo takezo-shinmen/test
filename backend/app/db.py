@@ -14,7 +14,7 @@ CREATE TABLE IF NOT EXISTS users (
     created_at     TEXT NOT NULL
 );
 
--- One row per (message, owner). The recipient's row holds an envelope encrypted
+-- An index only: the encrypted messages live on IPFS. One row per (message, owner). The recipient's row holds an envelope encrypted
 -- to the recipient's ML-KEM key; the sender's row holds a second envelope
 -- encrypted to the sender's own key, so Sent mail stays readable.
 CREATE TABLE IF NOT EXISTS mailbox (
@@ -22,11 +22,8 @@ CREATE TABLE IF NOT EXISTS mailbox (
     message_id  TEXT NOT NULL,
     owner       TEXT NOT NULL REFERENCES users(email),
     folder      TEXT NOT NULL CHECK (folder IN ('inbox','sent')),
-    headers     BLOB NOT NULL,
-    kem_ct      BLOB NOT NULL,
-    nonce       BLOB NOT NULL,
-    body_ct     BLOB NOT NULL,
-    signature   BLOB NOT NULL,
+    sender      TEXT NOT NULL,
+    cid         TEXT NOT NULL,      -- IPFS CID of the encrypted envelope
     is_read     INTEGER NOT NULL DEFAULT 0,
     created_at  TEXT NOT NULL
 );

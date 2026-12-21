@@ -152,8 +152,8 @@ export function AboutQP() {
         <div className="about-features">
           <div className="feature-card">
             <div className="feature-icon">⚛</div>
-            <h3>Quantum Encryption</h3>
-            <p>Military-grade encryption powered by quantum key distribution principles</p>
+            <h3>Post-Quantum Encryption</h3>
+            <p>ML-KEM-768 and ML-DSA-65 in place of RSA, with AES-256-GCM</p>
             <span className="feature-status">Implemented</span>
           </div>
           <div className="feature-card">

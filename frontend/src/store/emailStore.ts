@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import type { Email, Account, Page } from '../types';
+import { emailService } from '../services/emailService';
 
 const API_BASE = import.meta.env.VITE_API_BASE || 'http://localhost:8000';
 
@@ -134,6 +135,8 @@ export const useEmailStore = create<EmailStore>()(
       },
 
       markAsRead: (emailId) => {
+        const token = get().activeAccount?.token;
+        if (token) void emailService.markRead(emailId, token);   // otherwise the next sync marks it unread again
         set((state) => {
           const next: Record<string, Email[]> = {};
           for (const k in state.emails) {
@@ -264,7 +267,7 @@ export const useEmailStore = create<EmailStore>()(
       },
 
       switchAccount: (account) => {
-        set({ activeAccount: account });
+        set({ activeAccount: account, emails: {}, selectedEmail: null });
       },
 
       setActiveAccount: (account) => set({ activeAccount: account }),
@@ -304,6 +307,7 @@ export const useEmailStore = create<EmailStore>()(
         set({
           page: 'landing',
           activeCategory: 'inbox',
+          emails: {},
           selectedEmail: null,
           composing: false,
           showAccounts: false,
@@ -322,6 +326,8 @@ export const useEmailStore = create<EmailStore>()(
     }),
     {
       name: 'qmail-storage',
+      version: 1,
+      migrate: (saved) => ({ ...(saved as object), emails: {} }) as EmailStore,  // drop old plaintext
       partialize: (state) => {
         // Never write passwords to localStorage in plain text — strip them
         // before persisting. They're kept in memory only and have to be
@@ -336,7 +342,6 @@ export const useEmailStore = create<EmailStore>()(
         return {
           accounts: state.accounts.map(stripSecrets),
           activeAccount: stripSecrets(state.activeAccount),
-          emails: state.emails,
           preferences: state.preferences,
           security: state.security,
         };

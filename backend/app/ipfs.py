@@ -9,8 +9,9 @@ trust a gateway; after every download we recompute the hash of the bytes and
 compare it to the CID. A gateway (or anyone) that serves different keys
 produces a different hash and is rejected.
 
-Providers (QMAIL_IPFS_PROVIDER): "pinata" (default), "kubo" (local IPFS node),
-"mock" (in-memory, real CIDs, for tests/offline dev).
+Providers (QMAIL_IPFS_PROVIDER): "local" (default: files on disk with real CIDs,
+NOT decentralised), "kubo" (your own IPFS node), "pinata" (hosted pinning),
+"mock" (in-memory, for tests). Every provider keeps a disk copy, hash-checked on read.
 """
 from __future__ import annotations
 
@@ -18,6 +19,7 @@ import base64
 import hashlib
 import hmac
 import json
+import os
 import threading
 from collections import OrderedDict
 from typing import NamedTuple
@@ -127,6 +129,17 @@ class IPFSClient:
         self._mock: dict[str, bytes] = {}
         self._cache: OrderedDict[str, PublicKeys] = OrderedDict()   # CIDs are immutable -> safe to cache
         self._lock = threading.Lock()
+        self.cache_dir = s.ipfs_cache or s.db_path + ".blocks"
+
+    def _path(self, cid: str) -> str:
+        return os.path.join(self.cache_dir, cid)
+
+    def _save(self, cid: str, data: bytes) -> None:
+        os.makedirs(self.cache_dir, exist_ok=True)
+        tmp = self._path(cid) + f".{threading.get_ident()}.tmp"
+        with open(tmp, "wb") as f:
+            f.write(data)
+        os.replace(tmp, self._path(cid))
 
     def add(self, data: bytes) -> str:
         """Pin `data`, return its CID. The CID is also computed locally and must match."""
@@ -136,6 +149,9 @@ class IPFSClient:
             if p == "mock":
                 self._mock[local] = data
                 return local
+            if p == "local":
+                self._save(local, data)
+                return local
             if p == "pinata":
                 if not self.s.pinata_jwt:
                     raise IPFSError("QMAIL_PINATA_JWT is not set")
@@ -143,13 +159,13 @@ class IPFSClient:
                     "https://uploads.pinata.cloud/v3/files",
                     headers={"Authorization": f"Bearer {self.s.pinata_jwt}"},
                     data={"network": "public", "cid_version": "v0"},
-                    files={"file": ("qmail-public-keys.json", data, "application/json")},
+                    files={"file": ("qmail.json", data, "application/json")},
                     timeout=self.s.ipfs_timeout)
                 r.raise_for_status()
                 remote = (r.json().get("data") or {}).get("cid")
             elif p == "kubo":
                 r = httpx.post(f"{self.s.kubo_api}/api/v0/add", params={"cid-version": 0, "pin": "true"},
-                               files={"file": ("qmail-public-keys.json", data)}, timeout=self.s.ipfs_timeout)
+                               files={"file": ("qmail.json", data)}, timeout=self.s.ipfs_timeout)
                 r.raise_for_status()
                 remote = r.json().get("Hash")
             else:
@@ -160,6 +176,7 @@ class IPFSClient:
             raise IPFSError(f"upload failed: {e}") from e
         if remote and remote != local:      # provider hashed something other than what we sent
             raise IPFSError(f"provider returned CID {remote}, expected {local}")
+        self._save(local, data)
         return local
 
     def cat(self, cid: str) -> bytes:
@@ -172,7 +189,25 @@ class IPFSClient:
             if not verify_cid(cid, data):
                 raise IPFSError("content does not match CID (tampered)")
             return data
+        try:
+            with open(self._path(cid), "rb") as f:
+                data = f.read()
+            if verify_cid(cid, data):
+                return data
+        except OSError:
+            pass
         errors = []
+        if self.s.ipfs_provider == "local":
+            raise IPFSError("content missing or tampered in the local store")
+        if self.s.ipfs_provider == "kubo":          # ask our own node first
+            try:
+                r = httpx.post(f"{self.s.kubo_api}/api/v0/cat", params={"arg": cid}, timeout=self.s.ipfs_timeout)
+                r.raise_for_status()
+                if verify_cid(cid, r.content):
+                    return r.content
+                errors.append("kubo: content does not match CID")
+            except Exception as e:
+                errors.append(f"kubo: {e}")
         for gw in self.s.ipfs_gateways:
             try:
                 r = httpx.get(gw.rstrip("/") + "/" + cid, timeout=self.s.ipfs_timeout, follow_redirects=True)
@@ -198,6 +233,16 @@ def _c() -> IPFSClient:
     if _client is None:
         raise IPFSError("IPFS not configured")
     return _client
+
+
+# ------------------------------------------------------------- messages -----
+def upload_blob(data: bytes) -> str:
+    """Pin an already-encrypted message and return its CID."""
+    return _c().add(data)
+
+
+def fetch_blob(cid: str) -> bytes:
+    return _c().cat(cid)
 
 
 # ----------------------------------------------------- the two functions -----

@@ -132,8 +132,8 @@ export function AccountsModal() {
       return;
     }
 
-    if (addFormData.password.length < 6) {
-      setFormError('Password must be at least 6 characters');
+    if (addFormData.password.length < 8) {
+      setFormError('Password must be at least 8 characters');
       return;
     }
 

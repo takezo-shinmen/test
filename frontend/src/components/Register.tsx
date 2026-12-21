@@ -124,7 +124,7 @@ export function Register({ onRegisterSuccess, onGoToLogin }: RegisterProps) {
                 id="password"
                 name="password"
                 className="form-input"
-                placeholder="Min 6 characters"
+                placeholder="Min 8 characters"
                 value={formData.password}
                 onChange={handleChange}
                 autoComplete="new-password"

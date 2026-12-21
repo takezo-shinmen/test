@@ -8,16 +8,11 @@ export function Security() {
     showSecurity,
     setShowSecurity,
     security,
-    setSecurity,
     updatePassword,
     clearAllData,
     activeAccount,
   } = useEmailStore();
 
-  const [quantumEncryption, setQuantumEncryption] = useState(security.quantumEncryption);
-  const [twoFactor, setTwoFactor] = useState(security.twoFactor);
-  const [autoLock, setAutoLock] = useState(security.autoLock);
-  const [autoLockTime, setAutoLockTime] = useState(security.autoLockTime);
   const [clearData, setClearData] = useState(false);
   const [showChangePassword, setShowChangePassword] = useState(false);
   const [currentPassword, setCurrentPassword] = useState('');
@@ -27,10 +22,6 @@ export function Security() {
   const [changingPassword, setChangingPassword] = useState(false);
 
   useEffect(() => {
-    setQuantumEncryption(security.quantumEncryption);
-    setTwoFactor(security.twoFactor);
-    setAutoLock(security.autoLock);
-    setAutoLockTime(security.autoLockTime);
   }, [security]);
 
   useEffect(() => {
@@ -47,33 +38,6 @@ export function Security() {
     if (e.target === e.currentTarget) setShowSecurity(false);
   };
 
-  const handleQuantumEncryptionToggle = () => {
-    const newValue = !quantumEncryption;
-    setQuantumEncryption(newValue);
-    setSecurity('quantumEncryption', newValue);
-    toast.success(newValue ? 'Quantum encryption enabled' : 'Quantum encryption disabled');
-  };
-
-  const handleTwoFactorToggle = () => {
-    const newValue = !twoFactor;
-    setTwoFactor(newValue);
-    setSecurity('twoFactor', newValue);
-    toast.success(newValue ? 'Two-factor authentication enabled' : 'Two-factor authentication disabled');
-  };
-
-  const handleAutoLockToggle = () => {
-    const newValue = !autoLock;
-    setAutoLock(newValue);
-    setSecurity('autoLock', newValue);
-    toast.success(newValue ? `Auto-lock enabled (${autoLockTime} min)` : 'Auto-lock disabled');
-  };
-
-  const handleAutoLockTimeChange = (time: number) => {
-    setAutoLockTime(time);
-    setSecurity('autoLockTime', time);
-    toast.success(`Auto-lock set to ${time} minutes`);
-  };
-
   const handlePasswordChange = async () => {
     setPasswordError('');
     
@@ -87,8 +51,8 @@ export function Security() {
       return;
     }
     
-    if (newPassword.length < 6) {
-      setPasswordError('Key must be at least 6 characters');
+    if (newPassword.length < 8) {
+      setPasswordError('Key must be at least 8 characters');
       return;
     }
     
@@ -134,106 +98,17 @@ export function Security() {
               
               <div className="encryption-card">
                 <div className="enc-status">
-                  <div className={`enc-badge ${quantumEncryption ? 'active' : 'inactive'}`}>
+                  <div className="enc-badge active">
                     <span className="enc-icon">◈</span>
-                    <span>{quantumEncryption ? 'Post-Quantum Encrypted' : 'Standard Encryption'}</span>
+                    <span>Post-Quantum Encrypted</span>
                   </div>
-                  <span className="enc-timestamp">Last verified: Just now</span>
-                </div>
-                <div className="enc-meter">
-                  <div className="enc-meter-fill" style={{ width: quantumEncryption ? '100%' : '60%' }} />
                 </div>
                 <div className="enc-details">
-                  <span className="enc-detail-item">
-                    <span className="det-icon">◉</span>
-                    Key Exchange: Kyber768 + X25519
-                  </span>
-                  <span className="enc-detail-item">
-                    <span className="det-icon">◉</span>
-                    Signatures: Dilithium3 + Ed25519
-                  </span>
-                  <span className="enc-detail-item">
-                    <span className="det-icon">◉</span>
-                    End-to-End Encryption: Enabled
-                  </span>
-                  <span className="enc-detail-item">
-                    <span className="det-icon">◉</span>
-                    Perfect Forward Secrecy: {quantumEncryption ? 'Active' : 'Inactive'}
-                  </span>
+                  {['Key encapsulation: ML-KEM-768 (replaces RSA)', 'Signatures: ML-DSA-65 (replaces RSA)',
+                    'Message encryption: AES-256-GCM', 'Performed on the Q-Mail server'].map((t) => (
+                    <span className="enc-detail-item" key={t}><span className="det-icon">◉</span>{t}</span>
+                  ))}
                 </div>
-              </div>
-            </section>
-
-            <section className="sec-section">
-              <div className="sec-section-header">
-                <span className="section-icon">⚡</span>
-                <h3>Security Settings</h3>
-              </div>
-              
-              <div className="sec-group">
-                <div className="sec-item">
-                  <div className="sec-item-info">
-                    <span className="sec-item-label">Quantum Encryption</span>
-                    <span className="sec-item-desc">Use quantum key distribution</span>
-                  </div>
-                  <button
-                    className={`sec-switch ${quantumEncryption ? 'on' : ''}`}
-                    onClick={handleQuantumEncryptionToggle}
-                    role="switch"
-                    aria-checked={quantumEncryption}
-                  >
-                    <span className="switch-thumb" />
-                  </button>
-                </div>
-
-                <div className="sec-item">
-                  <div className="sec-item-info">
-                    <span className="sec-item-label">Two-Factor Auth</span>
-                    <span className="sec-item-desc">Require quantum token verification</span>
-                  </div>
-                  <button
-                    className={`sec-switch ${twoFactor ? 'on' : ''}`}
-                    onClick={handleTwoFactorToggle}
-                    role="switch"
-                    aria-checked={twoFactor}
-                  >
-                    <span className="switch-thumb" />
-                  </button>
-                </div>
-
-                <div className="sec-item">
-                  <div className="sec-item-info">
-                    <span className="sec-item-label">Auto-Lock</span>
-                    <span className="sec-item-desc">Lock after inactivity</span>
-                  </div>
-                  <button
-                    className={`sec-switch ${autoLock ? 'on' : ''}`}
-                    onClick={handleAutoLockToggle}
-                    role="switch"
-                    aria-checked={autoLock}
-                  >
-                    <span className="switch-thumb" />
-                  </button>
-                </div>
-
-                {autoLock && (
-                  <div className="sec-item indent">
-                    <div className="sec-item-info">
-                      <span className="sec-item-label">Lock After</span>
-                    </div>
-                    <div className="sec-time-select">
-                      {[1, 5, 15, 30].map(m => (
-                        <button
-                          key={m}
-                          className={`time-btn ${autoLockTime === m ? 'active' : ''}`}
-                          onClick={() => handleAutoLockTimeChange(m)}
-                        >
-                          {m}m
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
               </div>
             </section>
 
@@ -243,12 +118,12 @@ export function Security() {
                 <h3>Key Fingerprint</h3>
               </div>
               <div className="fingerprint-card">
-                <div className="fingerprint-label">Hybrid PQC Identity</div>
+                <div className="fingerprint-label">PQC Identity</div>
                 <code className="fingerprint-hash">
                   {activeAccount?.fingerprint || 'Not available'}
                 </code>
                 <div className="fingerprint-sub">
-                  Kyber768 + X25519 · Dilithium3 + Ed25519
+                  ML-KEM-768 · ML-DSA-65
                 </div>
               </div>
             </section>
@@ -336,7 +211,7 @@ export function Security() {
                   checked={clearData}
                   onChange={(e) => setClearData(e.target.checked)}
                 />
-                <span>I understand this will remove all local encrypted data</span>
+                <span>I understand this will remove all local app data</span>
               </label>
             </section>
 
@@ -344,11 +219,10 @@ export function Security() {
               <div className="security-info-card">
                 <span className="info-icon">ℹ</span>
                 <div className="info-content">
-                  <span className="info-title">Quantum Secure</span>
+                  <span className="info-title">Post-Quantum</span>
                   <span className="info-text">
-                    Your communications are protected by 256-qubit quantum encryption. 
-                    Keys are generated using true quantum randomness and cannot be 
-                    intercepted by classical computers.
+                    Messages are protected with NIST post-quantum algorithms (FIPS 203 and 204)
+                    and AES-256. This is software cryptography, not quantum key distribution.
                   </span>
                 </div>
               </div>
