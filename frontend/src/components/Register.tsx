@@ -24,8 +24,14 @@ export function Register({ onRegisterSuccess, onGoToLogin }: RegisterProps) {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
-    if (!formData.username || !formData.email || !formData.password) {
+    const username = formData.username.trim();
+    const email = formData.email.trim().toLowerCase();
+    if (!username || !email || !formData.password) {
       setError('All quantum fields are required');
+      return;
+    }
+    if (formData.password.length < 8) {
+      setError('Decoherence key must be at least 8 characters');
       return;
     }
 
@@ -36,8 +42,8 @@ export function Register({ onRegisterSuccess, onGoToLogin }: RegisterProps) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          username: formData.username,
-          email: formData.email,
+          username,
+          email,
           password: formData.password,
         }),
       });
@@ -50,19 +56,15 @@ export function Register({ onRegisterSuccess, onGoToLogin }: RegisterProps) {
 
       const newAccount: Account = {
         id: '',
-        email: formData.email,
-        displayName: formData.username,
+        email,
+        displayName: data.username || username,
         password: formData.password,
         token: data.token || '',
         kyberPub: data.kyber_pub || '',
         diliPub: data.dili_pub || '',
-        x25519Pub: data.x25519_pub || '',
-        ed25519Pub: data.ed25519_pub || '',
+        x25519Pub: '',
+        ed25519Pub: '',
         fingerprint: data.fingerprint || '',
-        smtpHost: 'smtp.gmail.com',
-        smtpPort: 587,
-        imapHost: 'imap.gmail.com',
-        imapPort: 993,
       };
 
       onRegisterSuccess(newAccount);

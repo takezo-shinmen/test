@@ -45,9 +45,13 @@ export function EmailDetail() {
 
   const handleDelete = async () => {
     if (!activeAccount) return;
-    const result = await emailService.deleteEmail(selectedEmail.id, activeAccount.token || '');
+    const result = await emailService.deleteEmail(
+      selectedEmail.id,
+      activeAccount.token || '',
+      selectedEmail.folder
+    );
     if (result.success) {
-      deleteEmail(selectedEmail.id);
+      deleteEmail(selectedEmail.id, selectedEmail.folder);
     } else if (result.authError) {
       logout();
       addToast({ type: 'warning', message: 'Your session expired — please log in again.' });

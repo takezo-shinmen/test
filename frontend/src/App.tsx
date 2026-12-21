@@ -68,10 +68,11 @@ export default function Root() {
 
   const handleLogin = async (email: string, password: string) => {
     try {
+      const normalizedEmail = email.trim().toLowerCase();
       const response = await fetch(`${API_BASE}/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password }),
+        body: JSON.stringify({ email: normalizedEmail, password }),
       });
 
       const data = await response.json();
@@ -80,22 +81,17 @@ export default function Root() {
         return { success: false, error: data.detail || 'Invalid credentials' };
       }
 
-      const displayName = email.split('@')[0];
       const newAccount: Account = {
         id: '',
-        email,
-        displayName,
+        email: normalizedEmail,
+        displayName: data.username || normalizedEmail.split('@')[0],
         password,
         token: data.token || '',
         kyberPub: data.kyber_pub || '',
         diliPub: data.dili_pub || '',
-        x25519Pub: data.x25519_pub || '',
-        ed25519Pub: data.ed25519_pub || '',
+        x25519Pub: '',
+        ed25519Pub: '',
         fingerprint: data.fingerprint || '',
-        smtpHost: 'smtp.gmail.com',
-        smtpPort: 587,
-        imapHost: 'imap.gmail.com',
-        imapPort: 993,
       };
       addAccount(newAccount);
       setPage('app');
@@ -111,16 +107,13 @@ export default function Root() {
   };
 
   useEffect(() => {
-    const unsub = useEmailStore.persist.onFinishHydration(() => {
-      const state = useEmailStore.getState();
-      if (state.page === 'landing' && state.accounts.length > 0) {
-        setPage('app');
+    const restore = (state: ReturnType<typeof useEmailStore.getState>) => {
+      if (state.page === 'landing' && state.accounts.length > 0 && state.activeAccount) {
+        state.setPage('app');
       }
-    });
-    const state = useEmailStore.getState();
-    if (state.accounts.length > 0 && state.page === 'landing') {
-      setPage('app');
-    }
+    };
+    const unsub = useEmailStore.persist.onFinishHydration(restore);
+    restore(useEmailStore.getState());
     return unsub;
   }, []);
 

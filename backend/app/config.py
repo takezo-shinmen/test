@@ -9,7 +9,7 @@ class Settings:
     allowed_origins: list[str]
     session_ttl: int  # seconds, sliding
     # --- IPFS ---
-    ipfs_provider: str = "local"         # local | pinata | kubo | mock
+    ipfs_provider: str = "kubo"          # kubo (real IPFS node) | pinata | local (non-decentralised dev) | mock
     pinata_jwt: str = ""
     kubo_api: str = "http://127.0.0.1:5001"
     ipfs_gateways: tuple[str, ...] = ("https://ipfs.io/ipfs", "https://dweb.link/ipfs")
@@ -27,7 +27,7 @@ def load_settings() -> Settings:
             if o.strip()
         ],
         session_ttl=int(os.environ.get("QMAIL_SESSION_TTL", "1800")),
-        ipfs_provider=os.environ.get("QMAIL_IPFS_PROVIDER", "local").lower(),
+        ipfs_provider=os.environ.get("QMAIL_IPFS_PROVIDER", "kubo").lower(),
         pinata_jwt=os.environ.get("QMAIL_PINATA_JWT", ""),
         kubo_api=os.environ.get("QMAIL_KUBO_API", "http://127.0.0.1:5001"),
         ipfs_gateways=tuple(g.strip() for g in os.environ.get(

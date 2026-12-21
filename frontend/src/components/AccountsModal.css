@@ -786,6 +786,12 @@
   flex: 1;
 }
 
+.form-hint {
+  font-size: 0.78rem;
+  line-height: 1.45;
+  color: var(--text-secondary, #8aa0b8);
+}
+
 .form-error {
   padding: 0.6rem 0.8rem;
   background: rgba(255, 45, 120, 0.1);

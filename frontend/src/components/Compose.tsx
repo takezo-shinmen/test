@@ -33,17 +33,17 @@ export function Compose() {
   const validateForm = () => {
     const newErrors: { to?: string; subject?: string; body?: string } = {};
     
-    if (!composeData.to) {
+    if (!composeData.to.trim()) {
       newErrors.to = 'Recipient is required';
-    } else if (!isValidEmail(composeData.to)) {
+    } else if (!isValidEmail(composeData.to.trim())) {
       newErrors.to = 'Invalid email format';
     }
     
-    if (!composeData.subject) {
+    if (!composeData.subject.trim()) {
       newErrors.subject = 'Subject is required';
     }
     
-    if (!composeData.body) {
+    if (!composeData.body.trim()) {
       newErrors.body = 'Message body is required';
     }
     
@@ -64,8 +64,9 @@ export function Compose() {
     }
 
     setSending(true);
+    const to = composeData.to.trim().toLowerCase();
     const result = await emailService.sendEmail(activeAccount, {
-      toEmail: composeData.to,
+      toEmail: to,
       subject: composeData.subject,
       body: composeData.body,
     });
@@ -75,11 +76,14 @@ export function Compose() {
       const sentEmail: Email = {
         id: result.id || crypto.randomUUID(),
         from: activeAccount.email,
-        to: composeData.to,
+        to,
+        folder: 'sent',
         subject: composeData.subject,
         preview: composeData.body.slice(0, 100),
         time: new Date().toISOString(),
         read: true,
+        encrypted: true,
+        verified: true,
         body: composeData.body,
       };
       addSentEmail(sentEmail);

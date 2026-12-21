@@ -37,6 +37,12 @@ class Database:
         self.path = path
         with self.conn() as c:
             c.execute("PRAGMA journal_mode=WAL")
+            # Databases created before IPFS storage stored envelopes inline.
+            # They cannot be read by the CID-based schema, so rebuild the
+            # mailbox index table instead of crashing on the first request.
+            cols = {r["name"] for r in c.execute("PRAGMA table_info(mailbox)")}
+            if cols and not {"sender", "cid"}.issubset(cols):
+                c.execute("DROP TABLE mailbox")
             c.executescript(SCHEMA)
 
     @contextmanager

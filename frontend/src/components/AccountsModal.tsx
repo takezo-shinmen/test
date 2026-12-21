@@ -23,15 +23,8 @@ export function AccountsModal() {
 
   const [showAddForm, setShowAddForm] = useState(false);
   const [editingAccount, setEditingAccount] = useState<Account | null>(null);
-  const [addFormData, setAddFormData] = useState({
-    email: '',
-    displayName: '',
-    smtpHost: 'smtp.gmail.com',
-    smtpPort: '587',
-    imapHost: 'imap.gmail.com',
-    imapPort: '993',
-    password: '',
-  });
+  const emptyForm = { email: '', displayName: '', password: '' };
+  const [addFormData, setAddFormData] = useState(emptyForm);
   const [formError, setFormError] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
@@ -61,9 +54,10 @@ export function AccountsModal() {
 
   const authenticateNode = async (
     email: string,
-    password: string
+    password: string,
+    username: string
   ): Promise<
-    | { success: true; token: string; keys: Pick<Account, 'kyberPub' | 'diliPub' | 'x25519Pub' | 'ed25519Pub' | 'fingerprint'> }
+    | { success: true; token: string; username: string; keys: Pick<Account, 'kyberPub' | 'diliPub' | 'x25519Pub' | 'ed25519Pub' | 'fingerprint'> }
     | { success: false; error: string }
   > => {
     try {
@@ -77,11 +71,12 @@ export function AccountsModal() {
         return {
           success: true,
           token: loginData.token || '',
+          username: loginData.username || email.split('@')[0],
           keys: {
             kyberPub: loginData.kyber_pub || '',
             diliPub: loginData.dili_pub || '',
-            x25519Pub: loginData.x25519_pub || '',
-            ed25519Pub: loginData.ed25519_pub || '',
+            x25519Pub: '',
+            ed25519Pub: '',
             fingerprint: loginData.fingerprint || '',
           },
         };
@@ -90,22 +85,23 @@ export function AccountsModal() {
         return { success: false, error: loginData.detail || 'Login failed' };
       }
 
-      // No existing account with this password — try creating one.
+      // New Q-Mail address: register a fresh post-quantum identity.
       const regRes = await fetch(`${API_BASE}/register`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password }),
+        body: JSON.stringify({ username, email, password }),
       });
       const regData = await regRes.json();
       if (regRes.ok) {
         return {
           success: true,
           token: regData.token || '',
+          username: regData.username || username || email.split('@')[0],
           keys: {
             kyberPub: regData.kyber_pub || '',
             diliPub: regData.dili_pub || '',
-            x25519Pub: regData.x25519_pub || '',
-            ed25519Pub: regData.ed25519_pub || '',
+            x25519Pub: '',
+            ed25519Pub: '',
             fingerprint: regData.fingerprint || '',
           },
         };
@@ -121,13 +117,15 @@ export function AccountsModal() {
 
   const handleAddAccount = async () => {
     setFormError('');
-    
-    if (!addFormData.email || !addFormData.password) {
+    const email = addFormData.email.trim().toLowerCase();
+    const displayName = addFormData.displayName.trim();
+
+    if (!email || !addFormData.password) {
       setFormError('Email and password are required');
       return;
     }
-    
-    if (!validateEmail(addFormData.email)) {
+
+    if (!validateEmail(email)) {
       setFormError('Please enter a valid email address');
       return;
     }
@@ -138,7 +136,7 @@ export function AccountsModal() {
     }
 
     setSubmitting(true);
-    const auth = await authenticateNode(addFormData.email, addFormData.password);
+    const auth = await authenticateNode(email, addFormData.password, displayName);
     setSubmitting(false);
 
     if (!auth.success) {
@@ -147,35 +145,22 @@ export function AccountsModal() {
     }
 
     const newAccount: Account = {
-      id: crypto.randomUUID(),
-      email: addFormData.email,
-      displayName: addFormData.displayName || addFormData.email.split('@')[0],
+      id: '',
+      email,
+      displayName: displayName || auth.username || email.split('@')[0],
       password: addFormData.password,
-      smtpPassword: addFormData.password,
       token: auth.token,
       kyberPub: auth.keys.kyberPub,
       diliPub: auth.keys.diliPub,
       x25519Pub: auth.keys.x25519Pub,
       ed25519Pub: auth.keys.ed25519Pub,
       fingerprint: auth.keys.fingerprint,
-      smtpHost: addFormData.smtpHost || 'smtp.gmail.com',
-      smtpPort: parseInt(addFormData.smtpPort) || 587,
-      imapHost: addFormData.imapHost || 'imap.gmail.com',
-      imapPort: parseInt(addFormData.imapPort) || 993,
     };
 
     addAccount(newAccount);
     toast.success(`Node "${newAccount.displayName}" connected successfully`);
     setShowAddForm(false);
-    setAddFormData({
-      email: '',
-      displayName: '',
-      smtpHost: 'smtp.gmail.com',
-      smtpPort: '587',
-      imapHost: 'imap.gmail.com',
-      imapPort: '993',
-      password: '',
-    });
+    setAddFormData(emptyForm);
   };
 
   const handleEditAccount = (account: Account) => {
@@ -183,72 +168,22 @@ export function AccountsModal() {
     setAddFormData({
       email: account.email,
       displayName: account.displayName,
-      smtpHost: account.smtpHost,
-      smtpPort: String(account.smtpPort),
-      imapHost: account.imapHost,
-      imapPort: String(account.imapPort),
-      password: account.password || '',
+      password: '',
     });
   };
 
-  const handleSaveEdit = async () => {
+  const handleSaveEdit = () => {
     if (!editingAccount) return;
-    
     setFormError('');
-    
-    if (!addFormData.email || !validateEmail(addFormData.email)) {
-      setFormError('Please enter a valid email address');
+    const displayName = addFormData.displayName.trim();
+    if (!displayName) {
+      setFormError('Display name is required');
       return;
     }
-
-    let token = editingAccount.token;
-    let keys: Pick<Account, 'kyberPub' | 'diliPub' | 'x25519Pub' | 'ed25519Pub' | 'fingerprint'> = {
-      kyberPub: editingAccount.kyberPub,
-      diliPub: editingAccount.diliPub,
-      x25519Pub: editingAccount.x25519Pub,
-      ed25519Pub: editingAccount.ed25519Pub,
-      fingerprint: editingAccount.fingerprint,
-    };
-
-    const passwordChanged = addFormData.password && addFormData.password !== editingAccount.password;
-    if (passwordChanged || addFormData.email !== editingAccount.email) {
-      setSubmitting(true);
-      const auth = await authenticateNode(addFormData.email, addFormData.password || editingAccount.password || '');
-      setSubmitting(false);
-      if (!auth.success) {
-        setFormError(auth.error);
-        return;
-      }
-      token = auth.token;
-      keys = auth.keys;
-    }
-
-    const updatedAccount: Account = {
-      ...editingAccount,
-      email: addFormData.email,
-      displayName: addFormData.displayName || addFormData.email.split('@')[0],
-      password: addFormData.password || editingAccount.password,
-      smtpPassword: addFormData.password || editingAccount.smtpPassword || editingAccount.password || '',
-      smtpHost: addFormData.smtpHost,
-      smtpPort: parseInt(addFormData.smtpPort) || 587,
-      imapHost: addFormData.imapHost,
-      imapPort: parseInt(addFormData.imapPort) || 993,
-      token,
-      ...keys,
-    };
-
-    updateAccount(updatedAccount);
+    updateAccount({ ...editingAccount, displayName });
     toast.success('Node configuration updated');
     setEditingAccount(null);
-    setAddFormData({
-      email: '',
-      displayName: '',
-      smtpHost: 'smtp.gmail.com',
-      smtpPort: '587',
-      imapHost: 'imap.gmail.com',
-      imapPort: '993',
-      password: '',
-    });
+    setAddFormData(emptyForm);
   };
 
   const handleRemoveAccount = (accountId: string, accountEmail: string) => {
@@ -266,15 +201,7 @@ export function AccountsModal() {
     setShowAddForm(false);
     setEditingAccount(null);
     setFormError('');
-    setAddFormData({
-      email: '',
-      displayName: '',
-      smtpHost: 'smtp.gmail.com',
-      smtpPort: '587',
-      imapHost: 'imap.gmail.com',
-      imapPort: '993',
-      password: '',
-    });
+    setAddFormData(emptyForm);
   };
 
   const renderForm = () => (
@@ -295,11 +222,12 @@ export function AccountsModal() {
       </div>
       
       <div className="form-field">
-        <label>Email Address *</label>
+        <label>Q-Mail Address *</label>
         <input
           type="email"
           placeholder="user@quantum.node"
           value={addFormData.email}
+          readOnly={!!editingAccount}
           onChange={(e) =>
             setAddFormData((prev) => ({ ...prev, email: e.target.value }))
           }
@@ -308,73 +236,27 @@ export function AccountsModal() {
         />
       </div>
 
-      <div className="form-field">
-        <label>{editingAccount ? 'New Password' : 'Password / App Password'} *</label>
-        <input
-          type="password"
-          placeholder={editingAccount ? 'Leave blank to keep current' : 'Enter password or app password'}
-          value={addFormData.password}
-          onChange={(e) =>
-            setAddFormData((prev) => ({ ...prev, password: e.target.value }))
-          }
-          className="compose-input"
-          aria-required={!editingAccount}
-        />
-      </div>
+      {!editingAccount && (
+        <div className="form-field">
+          <label>Decoherence Key *</label>
+          <input
+            type="password"
+            placeholder="Min 8 characters"
+            value={addFormData.password}
+            onChange={(e) =>
+              setAddFormData((prev) => ({ ...prev, password: e.target.value }))
+            }
+            className="compose-input"
+            aria-required="true"
+          />
+        </div>
+      )}
 
-      <div className="form-field-row">
-        <div className="form-field">
-          <label>SMTP Host</label>
-          <input
-            type="text"
-            placeholder="smtp.gmail.com"
-            value={addFormData.smtpHost}
-            onChange={(e) =>
-              setAddFormData((prev) => ({ ...prev, smtpHost: e.target.value }))
-            }
-            className="compose-input sm"
-          />
+      {!editingAccount && (
+        <div className="form-hint">
+          New addresses get a fresh ML-KEM-768 + ML-DSA-65 identity. Existing addresses are authenticated.
         </div>
-        <div className="form-field">
-          <label>SMTP Port</label>
-          <input
-            type="number"
-            placeholder="587"
-            value={addFormData.smtpPort}
-            onChange={(e) =>
-              setAddFormData((prev) => ({ ...prev, smtpPort: e.target.value }))
-            }
-            className="compose-input sm"
-          />
-        </div>
-      </div>
-
-      <div className="form-field-row">
-        <div className="form-field">
-          <label>IMAP Host</label>
-          <input
-            type="text"
-            placeholder="imap.gmail.com"
-            value={addFormData.imapHost}
-            onChange={(e) =>
-              setAddFormData((prev) => ({ ...prev, imapHost: e.target.value }))
-            }
-            className="compose-input sm"
-          />
-        </div>
-        <div className="form-field">
-          <label>IMAP Port</label>
-          <input
-            type="number"
-            placeholder="993"
-            value={addFormData.imapPort}
-            onChange={(e) =>
-              setAddFormData((prev) => ({ ...prev, imapPort: e.target.value }))
-            }
-            className="compose-input sm"
-          />
-        </div>
-      </div>
+      )}
 
       {formError && <div className="form-error">{formError}</div>}
 
@@ -433,7 +315,9 @@ export function AccountsModal() {
                         <div className="account-details">
                           <span className="account-email">{acc.email}</span>
                           <span className="account-name">{acc.displayName}</span>
-                          <span className="account-host">{acc.smtpHost}:{acc.smtpPort}</span>
+                          <span className="account-host">
+                            {acc.fingerprint ? `PQC ${acc.fingerprint.slice(0, 19)}…` : 'Post-Quantum Node'}
+                          </span>
                         </div>
                         {activeAccount?.id === acc.id && (
                           <span className="active-badge">Active</span>

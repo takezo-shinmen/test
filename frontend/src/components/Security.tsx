@@ -7,7 +7,6 @@ export function Security() {
   const {
     showSecurity,
     setShowSecurity,
-    security,
     updatePassword,
     clearAllData,
     activeAccount,
@@ -20,9 +19,6 @@ export function Security() {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [passwordError, setPasswordError] = useState('');
   const [changingPassword, setChangingPassword] = useState(false);
-
-  useEffect(() => {
-  }, [security]);
 
   useEffect(() => {
     const handleEsc = (e: KeyboardEvent) => {

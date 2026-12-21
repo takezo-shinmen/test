@@ -4,6 +4,8 @@ import type { Email, Account, Page } from '../types';
 import { emailService } from '../services/emailService';
 
 const API_BASE = import.meta.env.VITE_API_BASE || 'http://localhost:8000';
+type $EmailFolder = 'inbox' | 'sent';
+const normalizeEmail = (email: string) => email.trim().toLowerCase();
 
 interface EmailStore {
   page: Page;
@@ -45,8 +47,8 @@ interface EmailStore {
   setPage: (page: Page) => void;
   setActiveCategory: (category: string) => void;
   setSelectedEmail: (email: Email | null) => void;
-  markAsRead: (emailId: string) => void;
-  deleteEmail: (emailId: string) => void;
+  markAsRead: (emailId: string, folder?: $EmailFolder) => void;
+  deleteEmail: (emailId: string, folder?: $EmailFolder) => void;
   setComposing: (composing: boolean) => void;
   setShowAccounts: (show: boolean) => void;
   setShowAccountSwitcher: (show: boolean) => void;
@@ -129,32 +131,38 @@ export const useEmailStore = create<EmailStore>()(
 
       setSelectedEmail: (email) => {
         if (email) {
-          get().markAsRead(email.id);
+          get().markAsRead(email.id, email.folder);
         }
         set({ selectedEmail: email });
       },
 
-      markAsRead: (emailId) => {
+      markAsRead: (emailId, folder) => {
         const token = get().activeAccount?.token;
-        if (token) void emailService.markRead(emailId, token);   // otherwise the next sync marks it unread again
+        if (token) void emailService.markRead(emailId, token, folder);   // otherwise the next sync marks it unread again
         set((state) => {
           const next: Record<string, Email[]> = {};
           for (const k in state.emails) {
             next[k] = state.emails[k].map((e) =>
-              e.id === emailId ? { ...e, read: true } : e
+              e.id === emailId && (!folder || !e.folder || e.folder === folder)
+                ? { ...e, read: true }
+                : e
             );
           }
           return { emails: next };
         });
       },
 
-      deleteEmail: (emailId) => {
+      deleteEmail: (emailId, folder) => {
         set((state) => {
+          const matches = (e: Email) => e.id === emailId && (!folder || !e.folder || e.folder === folder);
           const next: Record<string, Email[]> = {};
           for (const k in state.emails) {
-            next[k] = state.emails[k].filter((e) => e.id !== emailId);
+            next[k] = state.emails[k].filter((e) => !matches(e));
           }
-          return { emails: next, selectedEmail: null };
+          return {
+            emails: next,
+            selectedEmail: state.selectedEmail && matches(state.selectedEmail) ? null : state.selectedEmail,
+          };
         });
       },
 
@@ -209,9 +217,6 @@ export const useEmailStore = create<EmailStore>()(
         const updatedAccount = {
           ...state.activeAccount,
           password: newPassword,
-          smtpPassword: state.activeAccount.smtpPassword === state.activeAccount.password
-            ? newPassword
-            : state.activeAccount.smtpPassword,
         };
         const updatedAccounts = state.accounts.map(a =>
           a.id === updatedAccount.id ? updatedAccount : a
@@ -232,37 +237,55 @@ export const useEmailStore = create<EmailStore>()(
       },
 
       addAccount: (account) => {
-        const existing = get().accounts.find((a) => a.email === account.email);
+        const email = normalizeEmail(account.email);
+        const existing = get().accounts.find((a) => normalizeEmail(a.email) === email);
         if (existing) {
-          const updated = { ...existing, ...account, id: existing.id, color: existing.color };
+          const updated = {
+            ...existing,
+            ...account,
+            email,
+            id: existing.id,
+            color: existing.color || AVATAR_COLORS[0],
+          };
           set((state) => ({
-            accounts: state.accounts.map(a => a.email === account.email ? updated : a),
+            accounts: state.accounts.map(a => a.id === existing.id ? updated : a),
             activeAccount: updated,
+            emails: {},
+            selectedEmail: null,
           }));
           return;
         }
         const colorIndex = get().accounts.length % AVATAR_COLORS.length;
         const newAccount: Account = {
           ...account,
+          email,
           id: crypto.randomUUID(),
           color: AVATAR_COLORS[colorIndex],
         };
         set((state) => ({
           accounts: [...state.accounts, newAccount],
-          activeAccount: state.activeAccount || newAccount,
+          activeAccount: newAccount,
+          emails: {},
+          selectedEmail: null,
         }));
       },
 
       removeAccount: (accountId) => {
         const state = get();
-        const remaining = state.accounts.filter((a) => a.id !== accountId);
-        let newActive = state.activeAccount;
-        if (state.activeAccount?.id === accountId) {
-          newActive = remaining.length > 0 ? remaining[0] : null;
+        const removed = state.accounts.find((a) => a.id === accountId);
+        if (removed?.token) {
+          fetch(`${API_BASE}/logout`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${removed.token}` },
+          }).catch(() => { /* session will expire server-side */ });
         }
+        const remaining = state.accounts.filter((a) => a.id !== accountId);
+        const wasActive = state.activeAccount?.id === accountId;
+        const newActive = wasActive ? (remaining.length > 0 ? remaining[0] : null) : state.activeAccount;
         set({
           accounts: remaining,
           activeAccount: newActive,
+          ...(wasActive ? { emails: {}, selectedEmail: null } : {}),
         });
       },
 
@@ -286,6 +309,8 @@ export const useEmailStore = create<EmailStore>()(
             ...state.emails,
             inbox: state.emails.inbox || [],
             sent: [email, ...(state.emails.sent || [])],
+            all: [email, ...(state.emails.all || [])],
+            spam: state.emails.spam || [],
           },
         })),
 
@@ -295,8 +320,13 @@ export const useEmailStore = create<EmailStore>()(
       setRefreshing: (refreshing) => set({ refreshing }),
 
       logout: () => {
-        const token = get().activeAccount?.token;
-        if (token) {
+        const state = get();
+        const tokens = new Set(
+          [...state.accounts, state.activeAccount]
+            .map((a) => a?.token)
+            .filter((t): t is string => Boolean(t))
+        );
+        for (const token of tokens) {
           fetch(`${API_BASE}/logout`, {
             method: 'POST',
             headers: { Authorization: `Bearer ${token}` },
@@ -307,6 +337,8 @@ export const useEmailStore = create<EmailStore>()(
         set({
           page: 'landing',
           activeCategory: 'inbox',
+          accounts: [],
+          activeAccount: null,
           emails: {},
           selectedEmail: null,
           composing: false,
@@ -326,18 +358,18 @@ export const useEmailStore = create<EmailStore>()(
     }),
     {
       name: 'qmail-storage',
-      version: 1,
+      version: 2,
       migrate: (saved) => ({ ...(saved as object), emails: {} }) as EmailStore,  // drop old plaintext
       partialize: (state) => {
         // Never write passwords to localStorage in plain text — strip them
         // before persisting. They're kept in memory only and have to be
         // re-entered after a page reload.
-        const stripSecrets = (acc: typeof state.activeAccount) => {
+        const stripSecrets = (acc: Account | null) => {
           if (!acc) return acc;
-          const rest = { ...acc };
+          const rest: Record<string, unknown> = { ...acc };
           delete rest.password;
           delete rest.smtpPassword;
-          return rest;
+          return rest as unknown as Account;
         };
         return {
           accounts: state.accounts.map(stripSecrets),

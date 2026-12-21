@@ -2,6 +2,7 @@ export interface Email {
   id: string;
   from: string;
   to?: string;
+  folder?: 'inbox' | 'sent';
   subject: string;
   preview: string;
   time: string;
@@ -10,17 +11,13 @@ export interface Email {
   verified?: boolean;
   body?: string;
   attachment?: boolean;
+  cid?: string;
 }
 
 export interface Account {
   id: string;
   email: string;
   displayName: string;
-  smtpHost: string;
-  smtpPort: number;
-  smtpPassword?: string;
-  imapHost: string;
-  imapPort: number;
   password?: string;
   token?: string;
   kyberPub?: string;
@@ -41,7 +38,9 @@ export interface EnvelopePart {
 }
 
 export interface EnvelopeInspection {
-  headers: { from: string; to: string; subject: string; message_id: string; timestamp: string; copy: 'recipient' | 'sender' };
+  headers: Record<string, unknown>;
+  cid: string;
+  folder: 'inbox' | 'sent';
   signature_valid: boolean;
   parts: EnvelopePart[];
 }

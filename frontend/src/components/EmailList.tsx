@@ -59,6 +59,13 @@ export function EmailList() {
       return;
     }
 
+    // Ignore a stale response if the user switched accounts while syncing.
+    if (activeAccountRef.current?.id !== acc.id) {
+      syncingRef.current = false;
+      setRefreshing(false);
+      return;
+    }
+
     const inboxEmails = [...(inboxResult.emails || [])];
     const sentEmails = sentResult.emails || [];
 
@@ -300,16 +307,19 @@ export function EmailList() {
       </header>
       <div className="email-list" role="listbox" aria-label="Email list">
         {filteredEmails.length > 0 ? (
-          filteredEmails.map((e, i) => (
+          filteredEmails.map((e, i) => {
+            const selected = selectedEmail?.id === e.id
+              && (!selectedEmail?.folder || !e.folder || selectedEmail.folder === e.folder);
+            return (
             <div
-              key={e.id}
-              className={`erow ${!e.read ? 'unread' : ''} ${selectedEmail?.id === e.id ? 'sel' : ''}`}
+              key={`${e.folder || 'mail'}-${e.id}`}
+              className={`erow ${!e.read ? 'unread' : ''} ${selected ? 'sel' : ''}`}
               style={{ animationDelay: `${Math.min(i * 0.06, 0.5)}s` }}
               onClick={() => handleSelectEmail(e)}
               onKeyDown={(ev) => ev.key === 'Enter' && handleSelectEmail(e)}
               role="option"
               tabIndex={0}
-              aria-selected={selectedEmail?.id === e.id}
+              aria-selected={selected}
               aria-label={`${e.from}, ${e.subject}, ${e.time}${!e.read ? ', unread' : ''}${e.attachment ? ', has attachment' : ''}`}
             >
               <div className="edot-col">{!e.read && <span className="edot" aria-label="Unread"></span>}</div>
@@ -320,7 +330,8 @@ export function EmailList() {
               </div>
               {e.attachment && <span className="attachment-indicator" aria-label="Has attachment">📎</span>}
             </div>
-          ))
+            );
+          })
         ) : (
           <div className="empty" role="status">No transmissions found.</div>
         )}

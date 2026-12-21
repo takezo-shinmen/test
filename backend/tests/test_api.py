@@ -89,6 +89,24 @@ def test_delete_only_removes_own_copy(client, users):
     assert len(client.post("/emails", headers=auth(b)).json()) == 1
 
 
+def test_unicode_mail_roundtrip_and_oversize_rejected(client, users):
+    a = users["alice"]["token"]
+    r = client.post("/send-email", headers=auth(a), json={
+        "from_email": "alice@q.io", "to_email": "bob@q.io", "subject": "héllo ✓", "body": "秘密 ✓"})
+    assert r.status_code == 200, r.text
+    b = client.post("/login", json={"email": "bob@q.io", "password": "new battery staple"}).json()["token"]
+    inbox = client.post("/emails", headers=auth(b)).json()
+    m = next(x for x in inbox if x["id"] == r.json()["id"])
+    assert m["verified"] and m["subject"] == "héllo ✓" and m["body"] == "秘密 ✓" and m["folder"] == "inbox"
+
+    too_big = client.post("/send-email", headers=auth(a), json={
+        "from_email": "alice@q.io", "to_email": "bob@q.io", "subject": "big", "body": "é" * 80_000})
+    assert too_big.status_code == 413
+    too_long = client.post("/send-email", headers=auth(a), json={
+        "from_email": "alice@q.io", "to_email": "bob@q.io", "subject": "big", "body": "x" * 100_001})
+    assert too_long.status_code == 422
+
+
 def test_database_never_contains_plaintext(client, users):
     import sqlite3
     raw = open(client.db_path, "rb").read() + open(client.db_path + "-wal", "rb").read() \
@@ -97,7 +115,7 @@ def test_database_never_contains_plaintext(client, users):
     assert b"correct horse" not in raw
 
 def test_published_message_leaks_nothing_and_survives_restart(tmp_path):
-    s = Settings(str(tmp_path / "t.db"), ["http://x"], 1800)        # default "local" provider
+    s = Settings(str(tmp_path / "t.db"), ["http://x"], 1800, ipfs_provider="local")
     c = TestClient(create_app(s))
     for n in ("alice", "bob"):
         assert c.post("/register", json={"email": f"{n}@q.io", "password": "password123"}).status_code == 200
@@ -121,3 +139,36 @@ def test_validation_errors_are_text(tmp_path):
     c = TestClient(create_app(Settings(str(tmp_path / "t.db"), ["http://x"], 1800, ipfs_provider="mock")))
     r = c.post("/register", json={"email": "a@q.io", "password": "short"})
     assert r.status_code == 422 and isinstance(r.json()["detail"], str)
+
+
+def test_old_inline_envelope_schema_is_migrated(tmp_path):
+    import sqlite3
+    db = tmp_path / "old.db"
+    con = sqlite3.connect(db)
+    con.executescript("""
+        CREATE TABLE mailbox (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            message_id TEXT NOT NULL, owner TEXT NOT NULL, folder TEXT NOT NULL,
+            headers BLOB NOT NULL, kem_ct BLOB NOT NULL, nonce BLOB NOT NULL,
+            body_ct BLOB NOT NULL, signature BLOB NOT NULL,
+            is_read INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL
+        );
+    """)
+    con.commit(); con.close()
+    c = TestClient(create_app(Settings(str(db), ["http://x"], 1800, ipfs_provider="mock")))
+    r = c.post("/register", json={"email": "new@q.io", "password": "password123"})
+    assert r.status_code == 200, r.text
+
+
+def test_self_send_delete_only_one_folder(tmp_path):
+    c = TestClient(create_app(Settings(str(tmp_path / "t.db"), ["http://x"], 1800, ipfs_provider="mock")))
+    t = c.post("/register", json={"email": "solo@q.io", "password": "password123"}).json()["token"]
+    r = c.post("/send-email", headers=auth(t), json={
+        "from_email": "solo@q.io", "to_email": "solo@q.io", "subject": "note", "body": "hi"})
+    assert r.status_code == 200, r.text
+    mid = r.json()["id"]
+    assert len(c.post("/emails", headers=auth(t)).json()) == 1
+    assert len(c.post("/emails/sent", headers=auth(t)).json()) == 1
+    assert c.delete(f"/emails/{mid}?folder=inbox", headers=auth(t)).status_code == 200
+    assert c.post("/emails", headers=auth(t)).json() == []
+    assert len(c.post("/emails/sent", headers=auth(t)).json()) == 1

@@ -132,22 +132,42 @@ class Envelope:
         return json.loads(self.headers)
 
 
+def _require_len(value: bytes, expected: int, name: str) -> None:
+    if not isinstance(value, (bytes, bytearray)) or len(value) != expected:
+        raise CryptoError(f"invalid {name} length")
+
+
 def seal(sender_dsa_priv: bytes, recipient_kem_pub: bytes, headers: bytes, plaintext: bytes) -> Envelope:
     """Alice sends: encapsulate -> derive key -> encrypt -> sign."""
-    secret, kem_ct = ML_KEM_768.encaps(recipient_kem_pub)               # KEM
-    aes_key = derive_aes_key(secret)                                    # HKDF
-    nonce = os.urandom(NONCE_LEN)
-    body_ct = AESGCM(aes_key).encrypt(nonce, plaintext, headers)        # AES-GCM, headers as AAD
-    sig = ML_DSA_65.sign(                                               # DSA
-        sender_dsa_priv, signed_data(headers, kem_ct, nonce, body_ct), ctx=PROTOCOL
-    )
-    return Envelope(headers, kem_ct, nonce, body_ct, sig)
+    _require_len(recipient_kem_pub, SIZES["kem_public"], "ML-KEM-768 public key")
+    _require_len(sender_dsa_priv, SIZES["dsa_private"], "ML-DSA-65 private key")
+    if not isinstance(headers, (bytes, bytearray)) or not isinstance(plaintext, (bytes, bytearray)):
+        raise CryptoError("headers and plaintext must be bytes")
+    try:
+        secret, kem_ct = ML_KEM_768.encaps(bytes(recipient_kem_pub))    # KEM
+        aes_key = derive_aes_key(secret)                                # HKDF
+        nonce = os.urandom(NONCE_LEN)
+        body_ct = AESGCM(aes_key).encrypt(nonce, bytes(plaintext), bytes(headers))  # AES-GCM, headers as AAD
+        sig = ML_DSA_65.sign(                                           # DSA
+            bytes(sender_dsa_priv), signed_data(bytes(headers), kem_ct, nonce, body_ct), ctx=PROTOCOL
+        )
+    except CryptoError:
+        raise
+    except Exception as e:
+        raise CryptoError(f"sealing failed: {e}") from e
+    return Envelope(bytes(headers), kem_ct, nonce, body_ct, sig)
 
 
 def verify(sender_dsa_pub: bytes, env: Envelope) -> bool:
-    data = signed_data(env.headers, env.kem_ct, env.nonce, env.body_ct)
+    if not isinstance(sender_dsa_pub, (bytes, bytearray)) or len(sender_dsa_pub) != SIZES["dsa_public"]:
+        return False
     try:
-        return bool(ML_DSA_65.verify(sender_dsa_pub, data, env.signature, ctx=PROTOCOL))
+        if (len(env.headers) > 1024 * 1024 or len(env.kem_ct) != SIZES["kem_ciphertext"]
+                or len(env.nonce) != NONCE_LEN or len(env.body_ct) < SIZES["gcm_tag"]
+                or len(env.signature) != SIZES["dsa_signature"]):
+            return False
+        data = signed_data(env.headers, env.kem_ct, env.nonce, env.body_ct)
+        return bool(ML_DSA_65.verify(bytes(sender_dsa_pub), data, env.signature, ctx=PROTOCOL))
     except Exception:
         return False
 
@@ -159,7 +179,15 @@ def open_envelope(sender_dsa_pub: bytes, recipient_kem_priv: bytes, env: Envelop
     """
     if not verify(sender_dsa_pub, env):
         raise SignatureInvalid("ML-DSA-65 signature check failed")
-    secret = ML_KEM_768.decaps(recipient_kem_priv, env.kem_ct)
+    _require_len(recipient_kem_priv, SIZES["kem_private"], "ML-KEM-768 private key")
+    _require_len(env.kem_ct, SIZES["kem_ciphertext"], "ML-KEM-768 ciphertext")
+    _require_len(env.nonce, NONCE_LEN, "AES-GCM nonce")
+    if len(env.body_ct) < SIZES["gcm_tag"]:
+        raise DecryptionFailed("AES-GCM ciphertext is too short")
+    try:
+        secret = ML_KEM_768.decaps(bytes(recipient_kem_priv), env.kem_ct)
+    except Exception as e:
+        raise DecryptionFailed("ML-KEM-768 decapsulation failed") from e
     # Note: ML-KEM uses "implicit rejection": a tampered kem_ct doesn't raise,
     # it yields a *different* secret, so AES-GCM's tag check below fails instead.
     try:

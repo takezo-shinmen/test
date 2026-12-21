@@ -2,11 +2,20 @@ import type { Account, CryptoInfo, Email, EnvelopeInspection } from '../types';
 
 const API_BASE = import.meta.env.VITE_API_BASE || 'http://localhost:8000';
 
+async function errorDetail(res: Response, fallback: string): Promise<string> {
+  try {
+    const data = await res.json();
+    return typeof data.detail === 'string' ? data.detail : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
 export const emailService = {
   async sendEmail(
     account: Account,
     payload: { toEmail: string; subject: string; body: string }
-  ): Promise<{ success: boolean; id?: string; email?: Email; error?: string; authError?: boolean }> {
+  ): Promise<{ success: boolean; id?: string; error?: string; authError?: boolean }> {
     try {
       const res = await fetch(`${API_BASE}/send-email`, {
         method: 'POST',
@@ -16,17 +25,17 @@ export const emailService = {
         },
         body: JSON.stringify({
           from_email: account.email,
-          to_email: payload.toEmail,
+          to_email: payload.toEmail.trim().toLowerCase(),
           subject: payload.subject,
           body: payload.body,
-          smtp_host: account.smtpHost,
-          smtp_port: account.smtpPort,
-          smtp_password: account.smtpPassword || '',
         }),
       });
       if (!res.ok) {
-        const data = await res.json();
-        return { success: false, error: data.detail || 'Failed to send', authError: res.status === 401 };
+        return {
+          success: false,
+          error: await errorDetail(res, 'Failed to send'),
+          authError: res.status === 401,
+        };
       }
       const data = await res.json();
       return { success: true, id: data.id };
@@ -46,8 +55,11 @@ export const emailService = {
       });
 
       if (!response.ok) {
-        const data = await response.json();
-        return { success: false, error: data.detail || 'Failed to fetch emails', authError: response.status === 401 };
+        return {
+          success: false,
+          error: await errorDetail(response, 'Failed to fetch emails'),
+          authError: response.status === 401,
+        };
       }
 
       const emails: Email[] = await response.json();
@@ -68,8 +80,11 @@ export const emailService = {
       });
 
       if (!response.ok) {
-        const data = await response.json();
-        return { success: false, error: data.detail || 'Failed to fetch sent emails', authError: response.status === 401 };
+        return {
+          success: false,
+          error: await errorDetail(response, 'Failed to fetch sent emails'),
+          authError: response.status === 401,
+        };
       }
 
       const emails: Email[] = await response.json();
@@ -79,32 +94,14 @@ export const emailService = {
     }
   },
 
-  async fetchImapEmails(account: Account): Promise<{ success: boolean; emails?: Email[]; error?: string }> {
+  async deleteEmail(
+    emailId: string,
+    token: string,
+    folder?: string
+  ): Promise<{ success: boolean; error?: string; authError?: boolean }> {
     try {
-      const res = await fetch(`${API_BASE}/fetch-imap`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          email: account.email,
-          password: account.password,
-          imap_host: account.imapHost,
-          imap_port: account.imapPort,
-        }),
-      });
-      if (!res.ok) {
-        const data = await res.json();
-        return { success: false, error: data.detail || 'IMAP fetch failed' };
-      }
-      const emails = await res.json();
-      return { success: true, emails };
-    } catch {
-      return { success: false, error: 'Unable to connect to IMAP server' };
-    }
-  },
-
-  async deleteEmail(emailId: string, token: string): Promise<{ success: boolean; error?: string; authError?: boolean }> {
-    try {
-      const res = await fetch(`${API_BASE}/emails/${encodeURIComponent(emailId)}`, {
+      const query = folder ? `?folder=${encodeURIComponent(folder)}` : '';
+      const res = await fetch(`${API_BASE}/emails/${encodeURIComponent(emailId)}${query}`, {
         method: 'DELETE',
         headers: {
           'Content-Type': 'application/json',
@@ -112,8 +109,11 @@ export const emailService = {
         },
       });
       if (!res.ok) {
-        const data = await res.json();
-        return { success: false, error: data.detail || 'Failed to delete', authError: res.status === 401 };
+        return {
+          success: false,
+          error: await errorDetail(res, 'Failed to delete'),
+          authError: res.status === 401,
+        };
       }
       return { success: true };
     } catch {
@@ -144,9 +144,10 @@ export const emailService = {
     }
   },
 
-  async markRead(emailId: string, token: string): Promise<void> {
+  async markRead(emailId: string, token: string, folder?: string): Promise<void> {
     try {
-      await fetch(`${API_BASE}/emails/${encodeURIComponent(emailId)}/read`, {
+      const query = folder ? `?folder=${encodeURIComponent(folder)}` : '';
+      await fetch(`${API_BASE}/emails/${encodeURIComponent(emailId)}/read${query}`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}` },
       });

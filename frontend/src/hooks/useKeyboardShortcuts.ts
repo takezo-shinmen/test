@@ -1,6 +1,7 @@
 import { useEffect, useCallback, useRef } from 'react';
 import { useEmailStore } from '../store/emailStore';
 import { toast } from '../store/toastStore';
+import { emailService } from '../services/emailService';
 
 export function useKeyboardShortcuts() {
   const {
@@ -141,12 +142,21 @@ export function useKeyboardShortcuts() {
         case 'd':
           e.preventDefault();
           if (selectedEmail) {
-            deleteEmail(selectedEmail.id);
-            toast.info('Email moved to quantum void', {
-              label: 'Undo',
-              onClick: () => {
-                toast.success('Email restored');
-              },
+            const mail = selectedEmail;
+            const { activeAccount, logout } = useEmailStore.getState();
+            if (!activeAccount) break;
+            const accountId = activeAccount.id;
+            void emailService.deleteEmail(mail.id, activeAccount.token || '', mail.folder).then((result) => {
+              if (useEmailStore.getState().activeAccount?.id !== accountId) return;
+              if (result.success) {
+                deleteEmail(mail.id, mail.folder);
+                toast.info('Email deleted');
+              } else if (result.authError) {
+                logout();
+                toast.warning('Your session expired — please log in again.');
+              } else {
+                toast.error(result.error || 'Failed to delete the email.');
+              }
             });
           }
           break;

@@ -26,6 +26,11 @@ now_iso = lambda: datetime.now(timezone.utc).isoformat()
 # The only cleartext in a published envelope: no addresses, no subject.
 PUBLIC_HEADER = pqc.canonical_headers(v="2")
 PARTS = ("headers", "kem_ct", "nonce", "body_ct", "signature")
+# Keep the packed, base64-encoded envelope inside one 256 KiB UnixFS block so
+# the locally computed CID always matches what Kubo/Pinata return.
+MAX_BODY_CHARS = 100_000
+MAX_BODY_BYTES = 140_000
+MAX_SUBJECT_BYTES = 4_000
 
 
 def pack(e: pqc.Envelope) -> bytes:
@@ -47,26 +52,26 @@ class _In(BaseModel):
 
 
 class RegisterIn(_In):
-    username: str = ""
-    email: str
+    username: str = Field(default="", max_length=100)
+    email: str = Field(max_length=254)
     password: str = Field(min_length=8, max_length=256)
 
 
 class LoginIn(_In):
-    email: str
+    email: str = Field(max_length=254)
     password: str = Field(max_length=256)
 
 
 class ChangePasswordIn(_In):
-    current_password: str
+    current_password: str = Field(max_length=256)
     new_password: str = Field(min_length=8, max_length=256)
 
 
 class SendIn(_In):
-    from_email: str
-    to_email: str
+    from_email: str = Field(max_length=254)
+    to_email: str = Field(max_length=254)
     subject: str = Field(default="", max_length=998)
-    body: str = Field(default="", max_length=200_000)
+    body: str = Field(default="", max_length=MAX_BODY_CHARS)
 
 
 # ------------------------------------------------------------------- app ----
@@ -104,10 +109,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def user_row(c, email: str):
         return c.execute("SELECT * FROM users WHERE email=?", (email,)).fetchone()
 
+    def load_user_keys(u) -> ipfs.PublicKeys:
+        """Fetch a user's keys from IPFS, verify the CID hash and bind them to the fingerprint."""
+        k = fetch_keys_from_ipfs(u["ipfs_cid"])
+        if pqc.fingerprint(k.kyber, k.dilithium) != u["fingerprint"]:
+            raise IPFSError("public key bundle does not match the account fingerprint")
+        return k
+
     def keys_of(u) -> ipfs.PublicKeys:
-        """A user's public keys, fetched from IPFS and hash-verified against their CID."""
         try:
-            return fetch_keys_from_ipfs(u["ipfs_cid"])
+            return load_user_keys(u)
         except IPFSError as e:
             raise HTTPException(502, f"Could not fetch public keys from IPFS: {e}")
 
@@ -185,10 +196,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(401, "Invalid email or password")
         limiter.reset(ekey)
 
-        kem_priv = keystore.unwrap(kek, f"{email}|kem", u["kem_priv_enc"])
-        dsa_priv = keystore.unwrap(kek, f"{email}|dsa", u["dsa_priv_enc"])
+        try:
+            kem_priv = keystore.unwrap(kek, f"{email}|kem", u["kem_priv_enc"])
+            dsa_priv = keystore.unwrap(kek, f"{email}|dsa", u["dsa_priv_enc"])
+        except Exception:
+            raise HTTPException(500, "Account key data could not be unlocked") from None
         try:   # login must still work if IPFS is briefly unreachable
-            k = fetch_keys_from_ipfs(u["ipfs_cid"])
+            k = load_user_keys(u)
             kyber_b64, dili_b64 = b64(k.kyber), b64(k.dilithium)
         except IPFSError:
             kyber_b64 = dili_b64 = ""
@@ -249,19 +263,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         rcpt = body.to_email.strip().lower()
         if not EMAIL_RE.match(rcpt):
             raise HTTPException(400, "Invalid recipient address")
+        if len(body.body.encode("utf-8")) > MAX_BODY_BYTES:
+            raise HTTPException(413, "Message body is too large (maximum 140,000 UTF-8 bytes)")
+        if len(body.subject.encode("utf-8")) > MAX_SUBJECT_BYTES:
+            raise HTTPException(413, "Subject is too large")
+        skey = f"send:{sender}"
+        if limiter.blocked(skey, 120, 3600):
+            raise HTTPException(429, "Send limit reached - try again later")
+        limiter.hit(skey)
         with db.conn() as c:
             r, me = user_row(c, rcpt), user_row(c, sender)
         if not r:
             raise HTTPException(404, f"{rcpt} is not a Q-Mail user - no ML-KEM public key to encrypt to")
 
-        r_kem, me_kem = keys_of(r).kyber, keys_of(me).kyber     # fetched + hash-checked via IPFS
+        r_kem = keys_of(r).kyber                       # fetched + hash-checked via IPFS
+        me_kem = keys_of(me).kyber
         message_id, ts = str(uuid.uuid4()), now_iso()
-        plaintext = body.body.encode("utf-8")
 
         def envelope(copy: str, kem_pub: bytes) -> pqc.Envelope:
             # from / to / subject travel inside the ciphertext, and are signed with it
             inner = json.dumps({"from": sender, "to": rcpt, "subject": body.subject, "body": body.body,
-                                "message_id": message_id, "timestamp": ts, "copy": copy}).encode("utf-8")
+                                "message_id": message_id, "timestamp": ts, "copy": copy},
+                               ensure_ascii=False, separators=(",", ":")).encode("utf-8")
             return pqc.seal(s.dsa_priv, kem_pub, PUBLIC_HEADER, inner)
 
         env_in = envelope("recipient", r_kem)   # Bob can read it
@@ -289,13 +312,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if sender:
             try:
                 env = load_envelope(row["cid"])
-                sender_dsa = fetch_keys_from_ipfs(sender["ipfs_cid"]).dilithium
-                inner = json.loads(pqc.open_envelope(sender_dsa, s.kem_priv, env))
+                sender_dsa = load_user_keys(sender).dilithium
+                inner = json.loads(pqc.open_envelope(sender_dsa, s.kem_priv, env).decode("utf-8"))
+                if not isinstance(inner, dict):
+                    raise ValueError("envelope payload is not an object")
                 expected = {"from": row["sender"], "message_id": row["message_id"],
                             "copy": "recipient" if row["folder"] == "inbox" else "sender"}
                 if row["folder"] == "inbox":
                     expected["to"] = row["owner"]
-                if all(inner.get(k) == v for k, v in expected.items()):
+                fields_ok = all(isinstance(inner.get(k), str) for k in ("from", "to", "subject", "body"))
+                if fields_ok and all(inner.get(k) == v for k, v in expected.items()):
                     mail, verified = inner, True
                 else:
                     note = "[Message does not belong in this mailbox - content withheld]"
@@ -305,9 +331,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 pass
             except pqc.DecryptionFailed:
                 note = "[Decryption failed]"
+            except (pqc.CryptoError, ValueError, UnicodeDecodeError, TypeError):
+                note = "[Message is malformed - content withheld]"
         text = mail.get("body", note)
         return {
-            "id": row["message_id"], "from": row["sender"],
+            "id": row["message_id"], "from": row["sender"], "folder": row["folder"],
             "to": mail.get("to", row["owner"]), "subject": mail.get("subject", "(unavailable)"),
             "preview": (text[:90] + "…") if len(text) > 90 else text,
             "time": row["created_at"], "read": bool(row["is_read"]), "cid": row["cid"],
@@ -330,15 +358,29 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return list_folder("sent", auth[1], min(max(limit, 1), 500))
 
     @app.post("/emails/{email_id}/read")
-    def mark_read(email_id: str, auth=Depends(current)):
+    def mark_read(email_id: str, folder: str | None = None, auth=Depends(current)):
+        if folder is not None and folder not in ("inbox", "sent"):
+            raise HTTPException(400, "Invalid folder")
         with db.conn() as c:
-            c.execute("UPDATE mailbox SET is_read=1 WHERE owner=? AND message_id=?", (auth[1].email, email_id))
+            if folder:
+                c.execute("UPDATE mailbox SET is_read=1 WHERE owner=? AND message_id=? AND folder=?",
+                          (auth[1].email, email_id, folder))
+            else:
+                c.execute("UPDATE mailbox SET is_read=1 WHERE owner=? AND message_id=?",
+                          (auth[1].email, email_id))
         return {"success": True}
 
     @app.delete("/emails/{email_id}")
-    def delete(email_id: str, auth=Depends(current)):
-        with db.conn() as c:  # removes only YOUR copy
-            n = c.execute("DELETE FROM mailbox WHERE owner=? AND message_id=?", (auth[1].email, email_id)).rowcount
+    def delete(email_id: str, folder: str | None = None, auth=Depends(current)):
+        if folder is not None and folder not in ("inbox", "sent"):
+            raise HTTPException(400, "Invalid folder")
+        with db.conn() as c:  # removes only YOUR copy (and one folder when specified)
+            if folder:
+                n = c.execute("DELETE FROM mailbox WHERE owner=? AND message_id=? AND folder=?",
+                              (auth[1].email, email_id, folder)).rowcount
+            else:
+                n = c.execute("DELETE FROM mailbox WHERE owner=? AND message_id=?",
+                              (auth[1].email, email_id)).rowcount
         if not n:
             raise HTTPException(404, "Email not found")
         return {"success": True}
@@ -356,13 +398,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             sender = user_row(c, row["sender"])
         try:
             env = load_envelope(row["cid"])
-            sig_ok = bool(sender and pqc.verify(fetch_keys_from_ipfs(sender["ipfs_cid"]).dilithium, env))
+            sig_ok = bool(sender and pqc.verify(load_user_keys(sender).dilithium, env))
         except IPFSError as e:
             raise HTTPException(502, f"Could not fetch the message from IPFS: {e}")
         part = lambda name, b, note: {"name": name, "bytes": len(b), "hex": b[:12].hex() + "…", "note": note}
         return {
             "headers": env.header_dict(),
             "cid": row["cid"],
+            "folder": row["folder"],
             "signature_valid": sig_ok,
             "parts": [
                 part("kem_ciphertext", env.kem_ct, "ML-KEM-768: only the recipient's private key can open this"),
@@ -387,7 +430,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/health")
     def health():
-        return {"status": "ok"}
+        return {
+            "status": "ok",
+            "ipfs_provider": settings.ipfs_provider,
+            "decentralised": settings.ipfs_provider in ("kubo", "pinata"),
+        }
 
     return app
 
