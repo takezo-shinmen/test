@@ -1,4 +1,3 @@
-import { useState, useEffect } from 'react';
 import { useEmailStore } from '../store/emailStore';
 import { toast } from '../store/toastStore';
 import type { Account } from '../types';
@@ -6,374 +5,51 @@ import './AccountsModal.css';
 import './Compose.css';
 import './Buttons.css';
 
-const API_BASE = import.meta.env.VITE_API_BASE || 'http://localhost:8000';
-
 export function AccountsModal() {
-  const {
-    showAccounts,
-    setShowAccounts,
-    accounts,
-    activeAccount,
-    switchAccount,
-    removeAccount,
-    logout,
-    addAccount,
-    updateAccount,
-  } = useEmailStore();
-
-  const [showAddForm, setShowAddForm] = useState(false);
-  const [editingAccount, setEditingAccount] = useState<Account | null>(null);
-  const emptyForm = { email: '', displayName: '', password: '' };
-  const [addFormData, setAddFormData] = useState(emptyForm);
-  const [formError, setFormError] = useState('');
-  const [submitting, setSubmitting] = useState(false);
-
-  useEffect(() => {
-    const handleEsc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setShowAccounts(false);
-        setShowAddForm(false);
-        setEditingAccount(null);
-      }
-    };
-    window.addEventListener('keydown', handleEsc);
-    return () => window.removeEventListener('keydown', handleEsc);
-  }, [setShowAccounts]);
+  const { showAccounts, setShowAccounts, accounts, activeAccount, switchAccount, removeAccount, logout, setPage } =
+    useEmailStore();
 
   if (!showAccounts) return null;
-
-  const handleOverlayClick = (e: React.MouseEvent) => {
-    if (e.target === e.currentTarget) {
-      setShowAccounts(false);
-    }
-  };
-
-  const validateEmail = (email: string) => {
-    return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
-  };
-
-  const authenticateNode = async (
-    email: string,
-    password: string,
-    username: string
-  ): Promise<
-    | { success: true; token: string; username: string; keys: Pick<Account, 'kyberPub' | 'diliPub' | 'x25519Pub' | 'ed25519Pub' | 'fingerprint'> }
-    | { success: false; error: string }
-  > => {
-    try {
-      const loginRes = await fetch(`${API_BASE}/login`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password }),
-      });
-      const loginData = await loginRes.json();
-      if (loginRes.ok) {
-        return {
-          success: true,
-          token: loginData.token || '',
-          username: loginData.username || email.split('@')[0],
-          keys: {
-            kyberPub: loginData.kyber_pub || '',
-            diliPub: loginData.dili_pub || '',
-            x25519Pub: '',
-            ed25519Pub: '',
-            fingerprint: loginData.fingerprint || '',
-          },
-        };
-      }
-      if (loginRes.status !== 401) {
-        return { success: false, error: loginData.detail || 'Login failed' };
-      }
-
-      // New Q-Mail address: register a fresh post-quantum identity.
-      const regRes = await fetch(`${API_BASE}/register`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username, email, password }),
-      });
-      const regData = await regRes.json();
-      if (regRes.ok) {
-        return {
-          success: true,
-          token: regData.token || '',
-          username: regData.username || username || email.split('@')[0],
-          keys: {
-            kyberPub: regData.kyber_pub || '',
-            diliPub: regData.dili_pub || '',
-            x25519Pub: '',
-            ed25519Pub: '',
-            fingerprint: regData.fingerprint || '',
-          },
-        };
-      }
-      if (regData.detail === 'Email already exists') {
-        return { success: false, error: 'Incorrect password for this Q-Mail address' };
-      }
-      return { success: false, error: regData.detail || 'Could not connect this node' };
-    } catch {
-      return { success: false, error: 'Unable to reach the Q-Mail server' };
-    }
-  };
-
-  const handleAddAccount = async () => {
-    setFormError('');
-    const email = addFormData.email.trim().toLowerCase();
-    const displayName = addFormData.displayName.trim();
-
-    if (!email || !addFormData.password) {
-      setFormError('Email and password are required');
-      return;
-    }
-
-    if (!validateEmail(email)) {
-      setFormError('Please enter a valid email address');
-      return;
-    }
-
-    if (addFormData.password.length < 8) {
-      setFormError('Password must be at least 8 characters');
-      return;
-    }
-
-    setSubmitting(true);
-    const auth = await authenticateNode(email, addFormData.password, displayName);
-    setSubmitting(false);
-
-    if (!auth.success) {
-      setFormError(auth.error);
-      return;
-    }
-
-    const newAccount: Account = {
-      id: '',
-      email,
-      displayName: displayName || auth.username || email.split('@')[0],
-      password: addFormData.password,
-      token: auth.token,
-      kyberPub: auth.keys.kyberPub,
-      diliPub: auth.keys.diliPub,
-      x25519Pub: auth.keys.x25519Pub,
-      ed25519Pub: auth.keys.ed25519Pub,
-      fingerprint: auth.keys.fingerprint,
-    };
-
-    addAccount(newAccount);
-    toast.success(`Node "${newAccount.displayName}" connected successfully`);
-    setShowAddForm(false);
-    setAddFormData(emptyForm);
-  };
-
-  const handleEditAccount = (account: Account) => {
-    setEditingAccount(account);
-    setAddFormData({
-      email: account.email,
-      displayName: account.displayName,
-      password: '',
-    });
-  };
-
-  const handleSaveEdit = () => {
-    if (!editingAccount) return;
-    setFormError('');
-    const displayName = addFormData.displayName.trim();
-    if (!displayName) {
-      setFormError('Display name is required');
-      return;
-    }
-    updateAccount({ ...editingAccount, displayName });
-    toast.success('Node configuration updated');
-    setEditingAccount(null);
-    setAddFormData(emptyForm);
-  };
-
-  const handleRemoveAccount = (accountId: string, accountEmail: string) => {
-    removeAccount(accountId);
-    toast.info(`Node "${accountEmail}" disconnected`);
-  };
-
-  const handleSignOut = () => {
-    logout();
-    setShowAccounts(false);
-    toast.info('All nodes disconnected');
-  };
-
-  const handleCancelForm = () => {
-    setShowAddForm(false);
-    setEditingAccount(null);
-    setFormError('');
-    setAddFormData(emptyForm);
-  };
-
-  const renderForm = () => (
-    <div className="add-account-form">
-      <div className="form-field-row">
-        <div className="form-field">
-          <label>Display Name</label>
-          <input
-            type="text"
-            placeholder="Quantum User"
-            value={addFormData.displayName}
-            onChange={(e) =>
-              setAddFormData((prev) => ({ ...prev, displayName: e.target.value }))
-            }
-            className="compose-input"
-          />
-        </div>
-      </div>
-      
-      <div className="form-field">
-        <label>Q-Mail Address *</label>
-        <input
-          type="email"
-          placeholder="user@quantum.node"
-          value={addFormData.email}
-          readOnly={!!editingAccount}
-          onChange={(e) =>
-            setAddFormData((prev) => ({ ...prev, email: e.target.value }))
-          }
-          className="compose-input"
-          aria-required="true"
-        />
-      </div>
-
-      {!editingAccount && (
-        <div className="form-field">
-          <label>Decoherence Key *</label>
-          <input
-            type="password"
-            placeholder="Min 8 characters"
-            value={addFormData.password}
-            onChange={(e) =>
-              setAddFormData((prev) => ({ ...prev, password: e.target.value }))
-            }
-            className="compose-input"
-            aria-required="true"
-          />
-        </div>
-      )}
-
-      {!editingAccount && (
-        <div className="form-hint">
-          New addresses get a fresh ML-KEM-768 + ML-DSA-65 identity. Existing addresses are authenticated.
-        </div>
-      )}
-
-      {formError && <div className="form-error">{formError}</div>}
-
-      <div className="add-account-actions">
-        <button className="btn-prime" onClick={editingAccount ? handleSaveEdit : handleAddAccount} disabled={submitting}>
-          {submitting ? 'Connecting…' : editingAccount ? 'Save Changes' : 'Connect Node'}
-        </button>
-        <button className="btn-ghost" onClick={handleCancelForm} disabled={submitting}>
-          Cancel
-        </button>
-      </div>
-    </div>
-  );
+  const close = () => setShowAccounts(false);
 
   return (
-    <div className="accounts-modal-overlay" onClick={handleOverlayClick} role="dialog" aria-modal="true" aria-labelledby="accounts-title">
+    <div className="accounts-modal-overlay" onClick={(e) => e.target === e.currentTarget && close()} role="dialog" aria-modal="true" aria-labelledby="accounts-title">
       <div className="accounts-modal glass">
         <div className="accounts-modal-header">
           <div className="accounts-title-row">
             <span className="accounts-icon">⚙</span>
             <h2 id="accounts-title">Node Management</h2>
           </div>
-          <button className="close-btn" onClick={() => setShowAccounts(false)} aria-label="Close">
-            ×
-          </button>
+          <button className="close-btn" onClick={close} aria-label="Close">×</button>
         </div>
-
         <div className="accounts-modal-content">
-          {showAddForm || editingAccount ? (
-            renderForm()
-          ) : (
-            <>
-              <div className="accounts-list-header">
-                <span className="accounts-section-title">Connected Nodes</span>
-                <span className="accounts-count">{accounts.length}</span>
-              </div>
-
-              <div className="accounts-list" role="list">
-                {accounts.length > 0 ? (
-                  accounts.map((acc) => (
-                    <div
-                      key={acc.id}
-                      className={`account-item ${activeAccount?.id === acc.id ? 'active' : ''}`}
-                      role="listitem"
-                    >
-                      <div 
-                        className="account-info" 
-                        onClick={() => switchAccount(acc)} 
-                        role="button" 
-                        tabIndex={0} 
-                        onKeyDown={(e) => e.key === 'Enter' && switchAccount(acc)}
-                      >
-                        <span className="account-avatar" style={{ background: acc.color }}>
-                          {acc.email[0].toUpperCase()}
-                        </span>
-                        <div className="account-details">
-                          <span className="account-email">{acc.email}</span>
-                          <span className="account-name">{acc.displayName}</span>
-                          <span className="account-host">
-                            {acc.fingerprint ? `PQC ${acc.fingerprint.slice(0, 19)}…` : 'Post-Quantum Node'}
-                          </span>
-                        </div>
-                        {activeAccount?.id === acc.id && (
-                          <span className="active-badge">Active</span>
-                        )}
-                      </div>
-                      <div className="account-actions">
-                        <button
-                          className="account-action-btn"
-                          onClick={() => handleEditAccount(acc)}
-                          title="Edit node configuration"
-                        >
-                          ✎
-                        </button>
-                        {accounts.length > 1 && (
-                          <button
-                            className="account-action-btn danger"
-                            onClick={() => handleRemoveAccount(acc.id, acc.email)}
-                            aria-label={`Remove account ${acc.email}`}
-                            title="Disconnect node"
-                          >
-                            ×
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  ))
-                ) : (
-                  <div className="no-accounts">
-                    <span className="no-accounts-icon">◈</span>
-                    <span>No nodes connected</span>
+          <div className="accounts-list" role="list">
+            {accounts.map((acc) => (
+              <div key={acc.id} className={`account-item ${activeAccount?.id === acc.id ? 'active' : ''}`} role="listitem">
+                <div className="account-info" onClick={() => switchAccount(acc)} role="button" tabIndex={0}
+                  onKeyDown={(e) => e.key === 'Enter' && switchAccount(acc)}>
+                  <span className="account-avatar" style={{ background: acc.color }}>{acc.email[0].toUpperCase()}</span>
+                  <div className="account-details">
+                    <span className="account-email">{acc.email}</span>
+                    <span className="account-host">{acc.fingerprint}</span>
                   </div>
-                )}
+                  {activeAccount?.id === acc.id && <span className="active-badge">Active</span>}
+                </div>
+                <div className="account-actions">
+                  <button className="account-action-btn danger" aria-label={`Sign out ${acc.email}`}
+                    onClick={() => { removeAccount(acc.id); toast.info(`Signed out ${acc.email}`); }}>×</button>
+                </div>
               </div>
-
-              <button
-                className="add-account-btn full-width"
-                onClick={() => setShowAddForm(true)}
-              >
-                <span className="btn-icon">+</span>
-                Connect New Node
-              </button>
-            </>
-          )}
+            ))}
+          </div>
+          <button className="add-account-btn full-width" onClick={() => { close(); setPage('login'); }}>
+            <span className="btn-icon">+</span>
+            Connect New Node
+          </button>
         </div>
-
         <div className="accounts-modal-footer">
-          <button 
-            className="btn-danger sm" 
-            onClick={handleSignOut}
-            disabled={accounts.length === 0}
-          >
-            Disconnect All
-          </button>
-          <button className="btn-ghost" onClick={() => setShowAccounts(false)}>
-            Done
-          </button>
+          <button className="btn-danger sm" onClick={() => { logout(); close(); }}>Disconnect All</button>
+          <button className="btn-ghost" onClick={close}>Done</button>
         </div>
       </div>
     </div>

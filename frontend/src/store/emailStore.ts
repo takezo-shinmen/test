@@ -1,11 +1,7 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import type { Email, Account, Page } from '../types';
-import { emailService } from '../services/emailService';
-
-const API_BASE = import.meta.env.VITE_API_BASE || 'http://localhost:8000';
-type $EmailFolder = 'inbox' | 'sent';
-const normalizeEmail = (email: string) => email.trim().toLowerCase();
+import * as mail from '../services/emailService';
 
 interface EmailStore {
   page: Page;
@@ -47,8 +43,8 @@ interface EmailStore {
   setPage: (page: Page) => void;
   setActiveCategory: (category: string) => void;
   setSelectedEmail: (email: Email | null) => void;
-  markAsRead: (emailId: string, folder?: $EmailFolder) => void;
-  deleteEmail: (emailId: string, folder?: $EmailFolder) => void;
+  markAsRead: (emailId: string) => void;
+  deleteEmail: (emailId: string) => void;
   setComposing: (composing: boolean) => void;
   setShowAccounts: (show: boolean) => void;
   setShowAccountSwitcher: (show: boolean) => void;
@@ -131,38 +127,32 @@ export const useEmailStore = create<EmailStore>()(
 
       setSelectedEmail: (email) => {
         if (email) {
-          get().markAsRead(email.id, email.folder);
+          get().markAsRead(email.id);
         }
         set({ selectedEmail: email });
       },
 
-      markAsRead: (emailId, folder) => {
-        const token = get().activeAccount?.token;
-        if (token) void emailService.markRead(emailId, token, folder);   // otherwise the next sync marks it unread again
+      markAsRead: (emailId) => {
+        const me = get().activeAccount?.email;
+        if (me) void mail.markRead(me, emailId);
         set((state) => {
           const next: Record<string, Email[]> = {};
           for (const k in state.emails) {
             next[k] = state.emails[k].map((e) =>
-              e.id === emailId && (!folder || !e.folder || e.folder === folder)
-                ? { ...e, read: true }
-                : e
+              e.id === emailId ? { ...e, read: true } : e
             );
           }
           return { emails: next };
         });
       },
 
-      deleteEmail: (emailId, folder) => {
+      deleteEmail: (emailId) => {
         set((state) => {
-          const matches = (e: Email) => e.id === emailId && (!folder || !e.folder || e.folder === folder);
           const next: Record<string, Email[]> = {};
           for (const k in state.emails) {
-            next[k] = state.emails[k].filter((e) => !matches(e));
+            next[k] = state.emails[k].filter((e) => e.id !== emailId);
           }
-          return {
-            emails: next,
-            selectedEmail: state.selectedEmail && matches(state.selectedEmail) ? null : state.selectedEmail,
-          };
+          return { emails: next, selectedEmail: null };
         });
       },
 
@@ -195,34 +185,14 @@ export const useEmailStore = create<EmailStore>()(
         })),
 
       updatePassword: async (currentPassword, newPassword) => {
-        const state = get();
-        if (!state.activeAccount) return { success: false, error: 'No active account' };
+        const me = get().activeAccount?.email;
+        if (!me) return { success: false, error: 'No active account' };
         try {
-          const res = await fetch(`${API_BASE}/change-password`, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${state.activeAccount.token || ''}`,
-            },
-            body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
-          });
-          const data = await res.json();
-          if (!res.ok) {
-            return { success: false, error: data.detail || 'Could not change password' };
-          }
-        } catch {
-          return { success: false, error: 'Unable to reach the Q-Mail server' };
+          await mail.changePassword(me, currentPassword, newPassword);
+          return { success: true };
+        } catch (e) {
+          return { success: false, error: e instanceof Error ? e.message : 'Could not change password' };
         }
-
-        const updatedAccount = {
-          ...state.activeAccount,
-          password: newPassword,
-        };
-        const updatedAccounts = state.accounts.map(a =>
-          a.id === updatedAccount.id ? updatedAccount : a
-        );
-        set({ activeAccount: updatedAccount, accounts: updatedAccounts });
-        return { success: true };
       },
 
       updateAccount: (updatedAccount) => {
@@ -237,56 +207,34 @@ export const useEmailStore = create<EmailStore>()(
       },
 
       addAccount: (account) => {
-        const email = normalizeEmail(account.email);
-        const existing = get().accounts.find((a) => normalizeEmail(a.email) === email);
+        const existing = get().accounts.find((a) => a.email === account.email);
         if (existing) {
-          const updated = {
-            ...existing,
-            ...account,
-            email,
-            id: existing.id,
-            color: existing.color || AVATAR_COLORS[0],
-          };
+          const updated = { ...existing, ...account, id: existing.id, color: existing.color };
           set((state) => ({
-            accounts: state.accounts.map(a => a.id === existing.id ? updated : a),
+            accounts: state.accounts.map(a => a.email === account.email ? updated : a),
             activeAccount: updated,
-            emails: {},
-            selectedEmail: null,
           }));
           return;
         }
         const colorIndex = get().accounts.length % AVATAR_COLORS.length;
         const newAccount: Account = {
           ...account,
-          email,
           id: crypto.randomUUID(),
           color: AVATAR_COLORS[colorIndex],
         };
         set((state) => ({
           accounts: [...state.accounts, newAccount],
-          activeAccount: newAccount,
-          emails: {},
-          selectedEmail: null,
+          activeAccount: state.activeAccount || newAccount,
         }));
       },
 
       removeAccount: (accountId) => {
         const state = get();
-        const removed = state.accounts.find((a) => a.id === accountId);
-        if (removed?.token) {
-          fetch(`${API_BASE}/logout`, {
-            method: 'POST',
-            headers: { Authorization: `Bearer ${removed.token}` },
-          }).catch(() => { /* session will expire server-side */ });
-        }
+        const gone = state.accounts.find((a) => a.id === accountId);
+        if (gone) mail.logout(gone.email);
         const remaining = state.accounts.filter((a) => a.id !== accountId);
-        const wasActive = state.activeAccount?.id === accountId;
-        const newActive = wasActive ? (remaining.length > 0 ? remaining[0] : null) : state.activeAccount;
-        set({
-          accounts: remaining,
-          activeAccount: newActive,
-          ...(wasActive ? { emails: {}, selectedEmail: null } : {}),
-        });
+        const active = state.activeAccount?.id === accountId ? remaining[0] ?? null : state.activeAccount;
+        set({ accounts: remaining, activeAccount: active, emails: {}, selectedEmail: null, page: active ? state.page : 'login' });
       },
 
       switchAccount: (account) => {
@@ -309,8 +257,6 @@ export const useEmailStore = create<EmailStore>()(
             ...state.emails,
             inbox: state.emails.inbox || [],
             sent: [email, ...(state.emails.sent || [])],
-            all: [email, ...(state.emails.all || [])],
-            spam: state.emails.spam || [],
           },
         })),
 
@@ -320,25 +266,12 @@ export const useEmailStore = create<EmailStore>()(
       setRefreshing: (refreshing) => set({ refreshing }),
 
       logout: () => {
-        const state = get();
-        const tokens = new Set(
-          [...state.accounts, state.activeAccount]
-            .map((a) => a?.token)
-            .filter((t): t is string => Boolean(t))
-        );
-        for (const token of tokens) {
-          fetch(`${API_BASE}/logout`, {
-            method: 'POST',
-            headers: { Authorization: `Bearer ${token}` },
-          }).catch(() => {
-            // best-effort: token will simply expire server-side if this fails
-          });
-        }
+        get().accounts.forEach((a) => mail.logout(a.email));
         set({
-          page: 'landing',
-          activeCategory: 'inbox',
           accounts: [],
           activeAccount: null,
+          page: 'landing',
+          activeCategory: 'inbox',
           emails: {},
           selectedEmail: null,
           composing: false,
@@ -359,25 +292,13 @@ export const useEmailStore = create<EmailStore>()(
     {
       name: 'qmail-storage',
       version: 2,
-      migrate: (saved) => ({ ...(saved as object), emails: {} }) as EmailStore,  // drop old plaintext
-      partialize: (state) => {
-        // Never write passwords to localStorage in plain text — strip them
-        // before persisting. They're kept in memory only and have to be
-        // re-entered after a page reload.
-        const stripSecrets = (acc: Account | null) => {
-          if (!acc) return acc;
-          const rest: Record<string, unknown> = { ...acc };
-          delete rest.password;
-          delete rest.smtpPassword;
-          return rest as unknown as Account;
-        };
-        return {
-          accounts: state.accounts.map(stripSecrets),
-          activeAccount: stripSecrets(state.activeAccount),
-          preferences: state.preferences,
-          security: state.security,
-        };
+      // drop accounts, tokens and mail that older versions left behind
+      migrate: (saved) => {
+        const { preferences, security } = saved as EmailStore;
+        return { preferences, security } as EmailStore;
       },
+      // Accounts, keys and mail are never written to disk.
+      partialize: (state) => ({ preferences: state.preferences, security: state.security }) as EmailStore,
     }
   )
 );

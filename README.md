@@ -1,83 +1,53 @@
 # Q-Mail
 
-Webmail between Q-Mail users that uses post-quantum cryptography in place of RSA,
-with public keys and encrypted messages stored on IPFS.
+Post-quantum mail between Q-Mail servers. Cryptography runs in the browser, so servers only
+ever see public keys and ciphertext.
 
-| Job | Algorithm |
+| Job | Algorithm (replaces RSA) |
 |---|---|
 | Key encapsulation | ML-KEM-768 (FIPS 203) |
 | Signatures | ML-DSA-65 (FIPS 204) |
 | Message encryption | AES-256-GCM, key from HKDF-SHA256 |
-| Password hashing / key wrapping | scrypt + HKDF-SHA256 + AES-256-GCM |
+| Private key protection | scrypt, encrypted in the browser |
 
-There are no classical X25519/Ed25519 keys in the protocol. Every message is
-encrypted to the recipient's ML-KEM-768 key, signed with the sender's
-ML-DSA-65 key, and the sender's copy is sealed separately so Sent mail stays
-readable. The only cleartext in a published IPFS envelope is a protocol version
-field; from/to/subject/body all travel inside the AES-GCM ciphertext.
+Addresses look like `alice@mail.example.com` (`name@server`). Anyone who runs the app on a
+server can mail anyone on any other Q-Mail server: the sender's browser delivers the encrypted
+message straight to the recipient's server. Public keys and messages are stored in IPFS.
 
-## Run (with real IPFS)
+## Run one server
+    cd frontend && npm ci && npm run build
+    cd ../backend
+    python -m venv .venv && source .venv/bin/activate    # Windows: .venv\Scripts\activate
+    pip install -r requirements.txt
+    cp .env.example .env        # set QMAIL_DOMAIN, see below
+    uvicorn app.main:app --env-file .env --port 8000
 
-Q-Mail's default storage provider is your own [Kubo](https://docs.ipfs.tech/install/command-line/)
-node, so keys and mail live on the IPFS network rather than only on the server.
+Open http://localhost:8000, register, and mail `name@localhost:8000`. To try two servers on one
+machine, start a second one on port 8001 with its own `QMAIL_DB_PATH` and `QMAIL_DOMAIN=localhost:8001`.
 
-1. Install Kubo, then in one terminal:
+## Going public
+Put the server behind HTTPS (for example Caddy or nginx with Let's Encrypt) and set
+`QMAIL_DOMAIN` to its host name. Browsers only talk to other servers over HTTPS
+(plain HTTP only for localhost), and sessions and passwords need it.
 
-       ipfs init          # first time only
-       ipfs daemon
+## Decentralised storage
+`QMAIL_IPFS_PROVIDER=local` (default) keeps files on disk and is **not** decentralised. For IPFS
+run Kubo (`ipfs init`, `ipfs daemon`) and set `QMAIL_IPFS_PROVIDER=kubo`; `pinata` with a JWT is
+also supported. A single node holds a single copy: pin on more than one node for redundancy.
 
-2. Backend (second terminal):
+## Limitations (read before claiming more)
+- A password cannot be recovered. Losing it means losing the mail.
+- Keys are pinned the first time you see an address; a later change is flagged, never silent.
+  The first contact is trust-on-first-use: compare fingerprints out of band.
+- Opening your mailbox contacts senders' servers for their public keys, revealing your IP to them.
+- A server can see who mails whom (addresses on the delivery, timing, sizes), not contents or subjects.
+- Anyone can deliver to any mailbox; rate limits and a quota apply, but there is no spam filter.
+- Messages are limited to about 175 KB; no attachments. Deleting mail does not delete it from IPFS.
+- No forward secrecy: a stolen private key opens that user's old mail.
+- No mail to Gmail or other SMTP servers.
+- The first page load comes from the server, so a malicious server could serve bad code; verify the
+  build if you do not run your own server.
+- `@noble/post-quantum` is self-audited, not independently audited.
 
-       cd backend
-       python -m venv .venv && source .venv/bin/activate    # Windows: .venv\Scripts\activate
-       pip install -r requirements.txt
-       cp .env.example .env
-       uvicorn app.main:app --env-file .env
-
-3. Frontend (third terminal):
-
-       cd frontend
-       npm ci
-       npm run dev
-
-Open http://localhost:5173 and register two users (use a private window for the
-second), then send mail between them. Only Q-Mail-to-Q-Mail mail is supported;
-the fake Gmail SMTP/IMAP settings were removed.
-
-Existing databases from the old inline-envelope schema are migrated
-automatically on startup (the old `mailbox` index table is rebuilt; old
-in-flight mail rows are not recoverable without a CID).
-
-## IPFS providers (`QMAIL_IPFS_PROVIDER`)
-
-- `kubo` (default) — your own IPFS node. Real decentralised content addressing.
-- `pinata` — hosted IPFS pinning; set `QMAIL_PINATA_JWT`.
-- `local` — disk-only cache with real CIDs. **Not decentralised**; use only for
-  offline development or tests.
-- `mock` — in-memory; automated tests only.
-
-Every published blob is hash-verified again on download against its CID, so a
-lying gateway cannot swap a public key or an encrypted message. `/health`
-reports the active provider and whether it is decentralised.
-
-## Tests
-
-    cd backend
-    pytest
-
-## Honest limitations
-
-- The backend generates the ML-KEM/ML-DSA keypairs and holds unwrapped private
-  keys in memory during a session so it can encrypt/decrypt on the user's behalf.
-  It is not a browser-side end-to-end implementation yet.
-- The SQLite database is still the central mailbox index and account directory;
-  message bodies and public keys themselves are on IPFS (CIDs only in the DB).
-- Deleting mail removes it from your mailbox index; it does not unpin/erase
-  content from IPFS.
-- No forward secrecy (static ML-KEM recipient keys), and no sending to Gmail or
-  other SMTP servers.
-- `kyber-py` and `dilithium-py` are pure-Python educational implementations, not
-  side-channel-hardened production libraries. For a hostile-production threat
-  model, swap `backend/app/pqc.py` to a FIPS-validated module (e.g. liboqs).
-- TLS for the local dev server is not configured here; ordinary TLS is not
-  necessarily post-quantum.
+## Test
+    cd backend && pytest        cd frontend && npm test

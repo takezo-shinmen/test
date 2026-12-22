@@ -58,11 +58,11 @@ export function Login({ onLogin, onGoToRegister }: LoginProps) {
           <div className="form-group">
             <label className="form-label" htmlFor="email">Entangled Address</label>
             <input
-              type="email"
+              type="text"
               id="email"
               name="email"
               className="form-input"
-              placeholder="your@quantum.node"
+              placeholder="name@server"
               value={formData.email}
               onChange={handleChange}
               autoComplete="email"

@@ -158,15 +158,15 @@ export function AboutQP() {
           </div>
           <div className="feature-card">
             <div className="feature-icon">∞</div>
-            <h3>Decentralised Storage</h3>
-            <p>Public keys and encrypted envelopes are content-addressed on IPFS</p>
-            <span className="feature-status">Implemented</span>
+            <h3>Entangled Streams</h3>
+            <p>Real-time synchronization across all your devices instantly</p>
+            <span className="feature-status">Conceptual</span>
           </div>
           <div className="feature-card">
             <div className="feature-icon">◉</div>
-            <h3>Signature Verification</h3>
-            <p>Every message is checked against the sender&apos;s ML-DSA-65 key before it is shown</p>
-            <span className="feature-status">Implemented</span>
+            <h3>Superposition UI</h3>
+            <p>Intelligent interface that adapts to your workflow patterns</p>
+            <span className="feature-status">Conceptual</span>
           </div>
         </div>
 

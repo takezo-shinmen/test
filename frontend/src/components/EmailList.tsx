@@ -2,7 +2,7 @@ import { useState, useRef, useEffect, useCallback } from 'react';
 import { useEmailStore, getFilteredEmails } from '../store/emailStore';
 import { useToastStore } from '../store/toastStore';
 import { NAV_ITEMS } from '../types';
-import { emailService } from '../services/emailService';
+import * as mail from '../services/emailService';
 import type { Email, Account } from '../types';
 import './EmailList.css';
 
@@ -45,38 +45,21 @@ export function EmailList() {
     if (!acc || syncingRef.current) return;
     syncingRef.current = true;
     setRefreshing(true);
-
-    const [inboxResult, sentResult] = await Promise.all([
-      emailService.fetchEmails(acc),
-      emailService.fetchSentEmails(acc),
-    ]);
-
-    if (inboxResult.authError || sentResult.authError) {
+    try {
+      const { inbox, sent } = await mail.fetchMail(acc.email);
+      if (activeAccountRef.current?.email === acc.email)
+        setEmails({ inbox, sent, all: [...inbox, ...sent].sort((a, b) => b.time.localeCompare(a.time)), spam: [] });
+    } catch (e) {
+      if (e instanceof mail.AuthError) {
+        logout();
+        addToast({ type: 'warning', message: 'Your session expired — please log in again.' });
+      } else {
+        addToast({ type: 'error', message: e instanceof Error ? e.message : 'Could not load mail' });
+      }
+    } finally {
       syncingRef.current = false;
       setRefreshing(false);
-      logout();
-      addToast({ type: 'warning', message: 'Your session expired — please log in again.' });
-      return;
     }
-
-    // Ignore a stale response if the user switched accounts while syncing.
-    if (activeAccountRef.current?.id !== acc.id) {
-      syncingRef.current = false;
-      setRefreshing(false);
-      return;
-    }
-
-    const inboxEmails = [...(inboxResult.emails || [])];
-    const sentEmails = sentResult.emails || [];
-
-    setEmails({
-      inbox: inboxEmails,
-      all: [...inboxEmails, ...sentEmails],
-      sent: sentEmails,
-      spam: [],
-    });
-    syncingRef.current = false;
-    setRefreshing(false);
   }, [setEmails, setRefreshing, logout, addToast]);
 
   useEffect(() => {
@@ -307,19 +290,16 @@ export function EmailList() {
       </header>
       <div className="email-list" role="listbox" aria-label="Email list">
         {filteredEmails.length > 0 ? (
-          filteredEmails.map((e, i) => {
-            const selected = selectedEmail?.id === e.id
-              && (!selectedEmail?.folder || !e.folder || selectedEmail.folder === e.folder);
-            return (
+          filteredEmails.map((e, i) => (
             <div
-              key={`${e.folder || 'mail'}-${e.id}`}
-              className={`erow ${!e.read ? 'unread' : ''} ${selected ? 'sel' : ''}`}
+              key={e.id}
+              className={`erow ${!e.read ? 'unread' : ''} ${selectedEmail?.id === e.id ? 'sel' : ''}`}
               style={{ animationDelay: `${Math.min(i * 0.06, 0.5)}s` }}
               onClick={() => handleSelectEmail(e)}
               onKeyDown={(ev) => ev.key === 'Enter' && handleSelectEmail(e)}
               role="option"
               tabIndex={0}
-              aria-selected={selected}
+              aria-selected={selectedEmail?.id === e.id}
               aria-label={`${e.from}, ${e.subject}, ${e.time}${!e.read ? ', unread' : ''}${e.attachment ? ', has attachment' : ''}`}
             >
               <div className="edot-col">{!e.read && <span className="edot" aria-label="Unread"></span>}</div>
@@ -330,8 +310,7 @@ export function EmailList() {
               </div>
               {e.attachment && <span className="attachment-indicator" aria-label="Has attachment">📎</span>}
             </div>
-            );
-          })
+          ))
         ) : (
           <div className="empty" role="status">No transmissions found.</div>
         )}

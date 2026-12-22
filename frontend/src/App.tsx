@@ -20,9 +20,7 @@ import {
   CustomCursor,
   Security,
 } from './components';
-import type { Account } from './types';
-
-const API_BASE = import.meta.env.VITE_API_BASE || 'http://localhost:8000';
+import * as mail from './services/emailService';
 
 function EmailApp() {
   useKeyboardShortcuts();
@@ -66,56 +64,35 @@ function EmailApp() {
 export default function Root() {
   const { page, setPage, addAccount } = useEmailStore();
 
-  const handleLogin = async (email: string, password: string) => {
-    try {
-      const normalizedEmail = email.trim().toLowerCase();
-      const response = await fetch(`${API_BASE}/login`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: normalizedEmail, password }),
-      });
-
-      const data = await response.json();
-
-      if (!response.ok) {
-        return { success: false, error: data.detail || 'Invalid credentials' };
-      }
-
-      const newAccount: Account = {
-        id: '',
-        email: normalizedEmail,
-        displayName: data.username || normalizedEmail.split('@')[0],
-        password,
-        token: data.token || '',
-        kyberPub: data.kyber_pub || '',
-        diliPub: data.dili_pub || '',
-        x25519Pub: '',
-        ed25519Pub: '',
-        fingerprint: data.fingerprint || '',
-      };
-      addAccount(newAccount);
-      setPage('app');
-      return { success: true };
-    } catch {
-      return { success: false, error: 'Login failed. Check your credentials or ensure the backend is running.' };
-    }
-  };
-
-  const handleRegisterSuccess = (account: Account) => {
-    addAccount(account);
+  const signedIn = (r: { address: string; fingerprint: string }) => {
+    addAccount({ id: '', email: r.address, displayName: r.address.split('@')[0], fingerprint: r.fingerprint });
     setPage('app');
   };
 
+  const handleLogin = async (address: string, password: string) => {
+    try {
+      signedIn(await mail.login(address, password));
+      return { success: true };
+    } catch (e) {
+      return { success: false, error: e instanceof Error ? e.message : 'Login failed' };
+    }
+  };
+
+  // log out after 15 idle minutes
   useEffect(() => {
-    const restore = (state: ReturnType<typeof useEmailStore.getState>) => {
-      if (state.page === 'landing' && state.accounts.length > 0 && state.activeAccount) {
-        state.setPage('app');
-      }
+    if (page !== 'app') return;
+    let last = Date.now();
+    const touch = () => { last = Date.now(); };
+    const events = ['mousemove', 'keydown', 'pointerdown', 'scroll'];
+    events.forEach((n) => window.addEventListener(n, touch, true));
+    const timer = setInterval(() => {
+      if (Date.now() - last > 15 * 60_000) useEmailStore.getState().logout();
+    }, 30_000);
+    return () => {
+      clearInterval(timer);
+      events.forEach((n) => window.removeEventListener(n, touch, true));
     };
-    const unsub = useEmailStore.persist.onFinishHydration(restore);
-    restore(useEmailStore.getState());
-    return unsub;
-  }, []);
+  }, [page]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -135,7 +112,7 @@ export default function Root() {
       <CustomCursor />
       {page === 'landing' && <Landing onEnter={() => setPage('login')} />}
       {page === 'login' && <Login onLogin={handleLogin} onGoToRegister={() => setPage('register')} />}
-      {page === 'register' && <Register onRegisterSuccess={handleRegisterSuccess} onGoToLogin={() => setPage('login')} />}
+      {page === 'register' && <Register onRegisterSuccess={signedIn} onGoToLogin={() => setPage('login')} />}
       {page === 'app' && (
         <>
           <Background />

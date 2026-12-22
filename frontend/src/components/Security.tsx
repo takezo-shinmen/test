@@ -7,6 +7,7 @@ export function Security() {
   const {
     showSecurity,
     setShowSecurity,
+    security,
     updatePassword,
     clearAllData,
     activeAccount,
@@ -19,6 +20,9 @@ export function Security() {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [passwordError, setPasswordError] = useState('');
   const [changingPassword, setChangingPassword] = useState(false);
+
+  useEffect(() => {
+  }, [security]);
 
   useEffect(() => {
     const handleEsc = (e: KeyboardEvent) => {
@@ -47,8 +51,8 @@ export function Security() {
       return;
     }
     
-    if (newPassword.length < 8) {
-      setPasswordError('Key must be at least 8 characters');
+    if (newPassword.length < 12) {
+      setPasswordError('Key must be at least 12 characters');
       return;
     }
     
@@ -101,7 +105,7 @@ export function Security() {
                 </div>
                 <div className="enc-details">
                   {['Key encapsulation: ML-KEM-768 (replaces RSA)', 'Signatures: ML-DSA-65 (replaces RSA)',
-                    'Message encryption: AES-256-GCM', 'Performed on the Q-Mail server'].map((t) => (
+                    'Message encryption: AES-256-GCM', 'Encrypted and decrypted in your browser'].map((t) => (
                     <span className="enc-detail-item" key={t}><span className="det-icon">◉</span>{t}</span>
                   ))}
                 </div>

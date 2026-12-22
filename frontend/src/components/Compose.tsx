@@ -1,14 +1,17 @@
 import { useState } from 'react';
 import { useEmailStore } from '../store/emailStore';
 import { useToastStore } from '../store/toastStore';
-import { emailService } from '../services/emailService';
-import type { Email } from '../types';
+import * as mail from '../services/emailService';
 import './Compose.css';
 import './Buttons.css';
 
 const isValidEmail = (email: string) => {
-  const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-  return emailRegex.test(email);
+  try {
+    mail.parseAddress(email);
+    return true;
+  } catch {
+    return false;
+  }
 };
 
 export function Compose() {
@@ -19,7 +22,6 @@ export function Compose() {
     clearCompose,
     activeAccount,
     setShowAccountSwitcher,
-    addSentEmail,
     logout,
   } = useEmailStore();
   const addToast = useToastStore((s) => s.addToast);
@@ -33,17 +35,17 @@ export function Compose() {
   const validateForm = () => {
     const newErrors: { to?: string; subject?: string; body?: string } = {};
     
-    if (!composeData.to.trim()) {
+    if (!composeData.to) {
       newErrors.to = 'Recipient is required';
-    } else if (!isValidEmail(composeData.to.trim())) {
-      newErrors.to = 'Invalid email format';
+    } else if (!isValidEmail(composeData.to)) {
+      newErrors.to = 'Use name@server';
     }
     
-    if (!composeData.subject.trim()) {
+    if (!composeData.subject) {
       newErrors.subject = 'Subject is required';
     }
     
-    if (!composeData.body.trim()) {
+    if (!composeData.body) {
       newErrors.body = 'Message body is required';
     }
     
@@ -64,35 +66,26 @@ export function Compose() {
     }
 
     setSending(true);
-    const to = composeData.to.trim().toLowerCase();
-    const result = await emailService.sendEmail(activeAccount, {
-      toEmail: to,
-      subject: composeData.subject,
-      body: composeData.body,
-    });
-    setSending(false);
-
-    if (result.success) {
-      const sentEmail: Email = {
-        id: result.id || crypto.randomUUID(),
-        from: activeAccount.email,
-        to,
-        folder: 'sent',
-        subject: composeData.subject,
-        preview: composeData.body.slice(0, 100),
-        time: new Date().toISOString(),
-        read: true,
-        encrypted: true,
-        verified: true,
-        body: composeData.body,
-      };
-      addSentEmail(sentEmail);
+    const me = activeAccount.email;
+    const attempt = () => mail.send(me, composeData.to, composeData.subject, composeData.body);
+    try {
+      let result;
+      try {
+        result = await attempt();
+      } catch (e) {
+        if (!(e instanceof mail.KeyChanged)) throw e;
+        const them = mail.parseAddress(composeData.to).address;
+        if (!window.confirm(`The security key for ${them} has CHANGED.\n\nNew fingerprint: ${e.message}\n\nOnly continue if they confirm this fingerprint to you.`)) return;
+        mail.trustNewKey(me, them, e.message);
+        result = await attempt();
+      }
+      addToast({ type: result.warning ? 'warning' : 'success', message: result.warning || 'Message sent' });
       clearCompose();
-    } else if (result.authError) {
-      logout();
-      addToast({ type: 'warning', message: 'Your session expired — please log in again.' });
-    } else {
-      addToast({ type: 'error', message: result.error || 'Failed to send the message.' });
+    } catch (e) {
+      if (e instanceof mail.AuthError) logout();
+      addToast({ type: 'error', message: e instanceof Error ? e.message : 'Failed to send the message.' });
+    } finally {
+      setSending(false);
     }
   };
 
@@ -108,14 +101,14 @@ export function Compose() {
         <div className="compose-form">
           <div>
             <input
-              type="email"
-              placeholder="Recipient node..."
+              type="text"
+              placeholder="name@server"
               value={composeData.to}
               onChange={(e) => {
                 setComposeData({ to: e.target.value });
                 if (touched.to) {
                   if (!e.target.value) setErrors({ ...errors, to: 'Recipient is required' });
-                  else if (!isValidEmail(e.target.value)) setErrors({ ...errors, to: 'Invalid email format' });
+                  else if (!isValidEmail(e.target.value)) setErrors({ ...errors, to: 'Use name@server' });
                   else setErrors({ ...errors, to: undefined });
                 }
               }}

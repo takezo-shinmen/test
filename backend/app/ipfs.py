@@ -172,16 +172,9 @@ class IPFSClient:
                 raise IPFSError(f"unknown IPFS provider {p!r}")
         except IPFSError:
             raise
-        except httpx.ConnectError as e:
-            hint = (f" - is your IPFS node running at {self.s.kubo_api}? "
-                    "Install Kubo and run `ipfs daemon`") if p == "kubo" else ""
-            raise IPFSError(f"{p} upload failed: node unreachable{hint}") from e
-        except httpx.HTTPStatusError as e:
-            body = (e.response.text or "").strip()[:200]
-            raise IPFSError(f"{p} upload failed: HTTP {e.response.status_code} {body}".strip()) from e
         except Exception as e:
-            raise IPFSError(f"{p} upload failed: {e}") from e
-        if remote != local:      # provider hashed something other than what we sent
+            raise IPFSError(f"upload failed: {e}") from e
+        if remote and remote != local:      # provider hashed something other than what we sent
             raise IPFSError(f"provider returned CID {remote}, expected {local}")
         self._save(local, data)
         return local

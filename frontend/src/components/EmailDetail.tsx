@@ -1,6 +1,6 @@
 import { useEmailStore } from '../store/emailStore';
 import { useToastStore } from '../store/toastStore';
-import { emailService } from '../services/emailService';
+import * as mail from '../services/emailService';
 import './EmailDetail.css';
 import './Buttons.css';
 
@@ -45,18 +45,12 @@ export function EmailDetail() {
 
   const handleDelete = async () => {
     if (!activeAccount) return;
-    const result = await emailService.deleteEmail(
-      selectedEmail.id,
-      activeAccount.token || '',
-      selectedEmail.folder
-    );
-    if (result.success) {
-      deleteEmail(selectedEmail.id, selectedEmail.folder);
-    } else if (result.authError) {
-      logout();
-      addToast({ type: 'warning', message: 'Your session expired — please log in again.' });
-    } else {
-      addToast({ type: 'error', message: result.error || 'Failed to delete the email.' });
+    try {
+      await mail.deleteEmail(activeAccount.email, selectedEmail.id);
+      deleteEmail(selectedEmail.id);
+    } catch (e) {
+      if (e instanceof mail.AuthError) logout();
+      addToast({ type: 'error', message: e instanceof Error ? e.message : 'Failed to delete the email.' });
     }
   };
 
@@ -73,6 +67,7 @@ export function EmailDetail() {
           <span>
             From: <strong>{selectedEmail.from}</strong>
           </span>
+          {selectedEmail.senderFingerprint && <span> · key {selectedEmail.senderFingerprint}</span>}
         </div>
         <div className="det-body">
           {selectedEmail?.encrypted && (

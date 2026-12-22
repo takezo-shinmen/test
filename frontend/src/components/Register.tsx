@@ -1,17 +1,16 @@
 import { useState } from 'react';
 import { MatrixRain } from './MatrixRain';
-import type { Account } from '../types';
+import * as mail from '../services/emailService';
+import { DEFAULT_SERVER } from '../services/server';
 import './Login.css';
 
-const API_BASE = import.meta.env.VITE_API_BASE || 'http://localhost:8000';
-
 interface RegisterProps {
-  onRegisterSuccess: (account: Account) => void;
+  onRegisterSuccess: (r: { address: string; fingerprint: string }) => void;
   onGoToLogin: () => void;
 }
 
 export function Register({ onRegisterSuccess, onGoToLogin }: RegisterProps) {
-  const [formData, setFormData] = useState({ username: '', email: '', password: '' });
+  const [formData, setFormData] = useState({ username: '', password: '' });
   const [showPassword, setShowPassword] = useState(false);
   const [registering, setRegistering] = useState(false);
   const [error, setError] = useState('');
@@ -24,50 +23,15 @@ export function Register({ onRegisterSuccess, onGoToLogin }: RegisterProps) {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
-    const username = formData.username.trim();
-    const email = formData.email.trim().toLowerCase();
-    if (!username || !email || !formData.password) {
+    if (!formData.username || !formData.password) {
       setError('All quantum fields are required');
-      return;
-    }
-    if (formData.password.length < 8) {
-      setError('Decoherence key must be at least 8 characters');
       return;
     }
 
     setRegistering(true);
-
+    const address = formData.username.includes('@') ? formData.username : `${formData.username}@${DEFAULT_SERVER}`;
     try {
-      const response = await fetch(`${API_BASE}/register`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          username,
-          email,
-          password: formData.password,
-        }),
-      });
-
-      const data = await response.json();
-
-      if (!response.ok) {
-        throw new Error(data.detail || 'Registration failed');
-      }
-
-      const newAccount: Account = {
-        id: '',
-        email,
-        displayName: data.username || username,
-        password: formData.password,
-        token: data.token || '',
-        kyberPub: data.kyber_pub || '',
-        diliPub: data.dili_pub || '',
-        x25519Pub: '',
-        ed25519Pub: '',
-        fingerprint: data.fingerprint || '',
-      };
-
-      onRegisterSuccess(newAccount);
+      onRegisterSuccess(await mail.register(address, formData.password));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Quantum handshake failed');
       setRegistering(false);
@@ -95,25 +59,10 @@ export function Register({ onRegisterSuccess, onGoToLogin }: RegisterProps) {
               id="username"
               name="username"
               className="form-input"
-              placeholder="Agent_Zero"
+              placeholder={`name  (your address: name@${DEFAULT_SERVER})`}
               value={formData.username}
               onChange={handleChange}
               autoComplete="username"
-              aria-required="true"
-            />
-          </div>
-
-          <div className="form-group">
-            <label className="form-label" htmlFor="email">Entangled Address</label>
-            <input
-              type="email"
-              id="email"
-              name="email"
-              className="form-input"
-              placeholder="your@quantum.node"
-              value={formData.email}
-              onChange={handleChange}
-              autoComplete="email"
               aria-required="true"
             />
           </div>
@@ -126,7 +75,7 @@ export function Register({ onRegisterSuccess, onGoToLogin }: RegisterProps) {
                 id="password"
                 name="password"
                 className="form-input"
-                placeholder="Min 8 characters"
+                placeholder="At least 12 characters - it cannot be recovered"
                 value={formData.password}
                 onChange={handleChange}
                 autoComplete="new-password"
