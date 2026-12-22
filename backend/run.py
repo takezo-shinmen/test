@@ -20,6 +20,15 @@ import urllib.request
 BACKEND_DIR = os.path.dirname(os.path.abspath(__file__))
 os.chdir(BACKEND_DIR)
 
+# When launched with pythonw.exe (no console window), stdout/stderr are None.
+# Redirect them to a log file so uvicorn's logging works and crashes are visible.
+if sys.stdout is None or sys.stderr is None:
+    _log = open(os.path.join(BACKEND_DIR, "qmail.log"), "a", buffering=1, encoding="utf-8")
+    if sys.stdout is None:
+        sys.stdout = _log
+    if sys.stderr is None:
+        sys.stderr = _log
+
 HOST = os.environ.get("QMAIL_HOST", "127.0.0.1")
 PORT = int(os.environ.get("QMAIL_PORT", "8000"))
 KUBO_API = os.environ.get("QMAIL_KUBO_API", "http://127.0.0.1:5001").split(",")[0].strip()
@@ -67,12 +76,39 @@ def start_kubo() -> None:
     print("WARNING: Kubo did not respond yet; Q-Mail may fail until it is ready.", file=sys.stderr)
 
 
+def open_when_ready(url: str) -> None:
+    """Open the browser once the backend is accepting connections."""
+    import threading
+    import webbrowser
+
+    def wait_and_open() -> None:
+        probe = f"http://127.0.0.1:{PORT}/api/info"
+        for _ in range(60):
+            try:
+                with urllib.request.urlopen(probe, timeout=1.5):
+                    break
+            except Exception:
+                time.sleep(0.5)
+        webbrowser.open(url)
+
+    threading.Thread(target=wait_and_open, daemon=True).start()
+
+
 if __name__ == "__main__":
     start_kubo()
     import uvicorn
 
     env_file = os.path.join(BACKEND_DIR, ".env")
     print(f"Starting Q-Mail at http://{HOST}:{PORT}")
+    if "--open" in sys.argv:
+        # Read QMAIL_DOMAIN from .env if present, otherwise use localhost:PORT.
+        domain = ""
+        if os.path.isfile(env_file):
+            with open(env_file, encoding="utf-8") as f:
+                for line in f:
+                    if line.strip().startswith("QMAIL_DOMAIN="):
+                        domain = line.split("=", 1)[1].strip()
+        open_when_ready(f"https://{domain}" if domain else f"http://{HOST}:{PORT}")
     uvicorn.run(
         "app.main:app",
         host=HOST,

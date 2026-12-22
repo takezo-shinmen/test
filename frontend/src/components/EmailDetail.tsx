@@ -110,7 +110,7 @@ export function EmailDetail() {
         <div className="det-body">
           {selectedEmail?.encrypted && (
             <p className="qkd-badge" role="status">
-              {selectedEmail.verified ? '🔐 Post-Quantum Encrypted & Signature Verified' : '⚠ Not verified'}
+              {selectedEmail.verified ? ' Post-Quantum Encrypted & Signature Verified' : '⚠ Not verified'}
             </p>
           )}
           <p style={{ whiteSpace: 'pre-wrap' }}>{(selectedEmail?.body || selectedEmail?.preview)}</p>

@@ -1,0 +1,15 @@
+Kubo/IPFS already running at http://127.0.0.1:5001
+Starting Q-Mail at http://127.0.0.1:8003
+INFO:     Loading environment from 'C:\Users\dhili\OneDrive\Desktop\q-mail - Copy\backend\.env'
+INFO:     Started server process [29608]
+INFO:     Waiting for application startup.
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://127.0.0.1:8003 (Press CTRL+C to quit)
+Kubo/IPFS already running at http://127.0.0.1:5001
+Starting Q-Mail at http://127.0.0.1:8003
+INFO:     Loading environment from 'C:\Users\dhili\OneDrive\Desktop\q-mail - Copy\backend\.env'
+INFO:     Started server process [27764]
+INFO:     Waiting for application startup.
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://127.0.0.1:8003 (Press CTRL+C to quit)
+INFO:     127.0.0.1:54311 - "GET /api/info HTTP/1.1" 200 OK
