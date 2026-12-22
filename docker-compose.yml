@@ -1,9 +1,9 @@
 services:
   postgres:
-    image: postgres:16-alpine
+    image: postgres:16.4-alpine
     environment:
       POSTGRES_USER: qmail
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-qmail}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       POSTGRES_DB: qmail
     volumes:
       - pgdata:/var/lib/postgresql/data
@@ -14,7 +14,7 @@ services:
       retries: 10
 
   redis:
-    image: redis:7-alpine
+    image: redis:7.2-alpine
     command: ["redis-server", "--appendonly", "yes"]
     volumes:
       - redisdata:/data
@@ -24,11 +24,14 @@ services:
       timeout: 5s
       retries: 10
 
-  kubo:
+  # Three Kubo nodes + three IPFS Cluster peers. Every pin is requested with
+  # replication factor 3 (QMAIL_IPFS_REPLICAS); the backend lists all three Kubo
+  # APIs so reads keep working when one node is down.
+  kubo0:
     image: ipfs/kubo:v0.30.0
     command: ["daemon", "--migrate=true"]
     volumes:
-      - ipfsdata:/data/ipfs
+      - ipfsdata0:/data/ipfs
     ports:
       - "127.0.0.1:8080:8080"
       - "127.0.0.1:5001:5001"
@@ -38,55 +41,138 @@ services:
       timeout: 5s
       retries: 10
 
-  # IPFS Cluster pins every block with replication factor 3 (QMAIL_IPFS_REPLICAS).
-  # Replication factor 3 needs at least 3 cluster peers; add more ipfs + ipfs-cluster
-  # services (or point QMAIL_CLUSTER_API at a cluster you run) for true 3 copies.
-  ipfs-cluster:
-    image: ipfs/ipfs-cluster:latest
+  kubo1:
+    image: ipfs/kubo:v0.30.0
+    command: ["daemon", "--migrate=true"]
+    volumes:
+      - ipfsdata1:/data/ipfs
+    healthcheck:
+      test: ["CMD-SHELL", "ipfs id >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  kubo2:
+    image: ipfs/kubo:v0.30.0
+    command: ["daemon", "--migrate=true"]
+    volumes:
+      - ipfsdata2:/data/ipfs
+    healthcheck:
+      test: ["CMD-SHELL", "ipfs id >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  cluster0:
+    image: ipfs/ipfs-cluster:v1.1.6
     depends_on:
-      kubo:
+      kubo0:
         condition: service_healthy
     environment:
-      CLUSTER_SECRET: ${CLUSTER_SECRET:-0000000000000000000000000000000000000000000000000000000000000000}
-      IPFS_API: /dns4/kubo/tcp/5001
-      CLUSTER_PEERNAME: qmail-cluster-0
-      CLUSTER_IPFSHTTP_NODEMULTIADDRESS: /dns4/kubo/tcp/5001
+      CLUSTER_SECRET: ${CLUSTER_SECRET:?Set CLUSTER_SECRET in .env}
+      IPFS_CLUSTER_CONSENSUS: crdt
+      IPFS_API: /dns4/kubo0/tcp/5001
+      CLUSTER_PEERNAME: cluster0
+      CLUSTER_IPFSHTTP_NODEMULTIADDRESS: /dns4/kubo0/tcp/5001
       CLUSTER_CRDT_TRUSTEDPEERS: '*'
+      CLUSTER_DISCOVERY_MDNS_ENABLED: "true"
       CLUSTER_RESTAPI_HTTPLISTENMULTIADDRESS: /ip4/0.0.0.0/tcp/9094
       CLUSTER_MONITORPINGINTERVAL: 2s
-    entrypoint: ["/bin/sh", "-c"]
-    command:
-      - >-
-        ipfs-cluster-service init --consensus crdt &&
-        ipfs-cluster-service daemon
     volumes:
-      - clusterdata:/data
+      - clusterdata0:/data/ipfs-cluster
     ports:
       - "127.0.0.1:9094:9094"
+    healthcheck:
+      test: ["CMD-SHELL", "ipfs-cluster-ctl id >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  cluster1:
+    image: ipfs/ipfs-cluster:v1.1.6
+    depends_on:
+      kubo1:
+        condition: service_healthy
+    environment:
+      CLUSTER_SECRET: ${CLUSTER_SECRET:?Set CLUSTER_SECRET in .env}
+      IPFS_CLUSTER_CONSENSUS: crdt
+      IPFS_API: /dns4/kubo1/tcp/5001
+      CLUSTER_PEERNAME: cluster1
+      CLUSTER_IPFSHTTP_NODEMULTIADDRESS: /dns4/kubo1/tcp/5001
+      CLUSTER_CRDT_TRUSTEDPEERS: '*'
+      CLUSTER_DISCOVERY_MDNS_ENABLED: "true"
+      CLUSTER_RESTAPI_HTTPLISTENMULTIADDRESS: /ip4/0.0.0.0/tcp/9094
+      CLUSTER_MONITORPINGINTERVAL: 2s
+    volumes:
+      - clusterdata1:/data/ipfs-cluster
+    healthcheck:
+      test: ["CMD-SHELL", "ipfs-cluster-ctl id >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  cluster2:
+    image: ipfs/ipfs-cluster:v1.1.6
+    depends_on:
+      kubo2:
+        condition: service_healthy
+    environment:
+      CLUSTER_SECRET: ${CLUSTER_SECRET:?Set CLUSTER_SECRET in .env}
+      IPFS_CLUSTER_CONSENSUS: crdt
+      IPFS_API: /dns4/kubo2/tcp/5001
+      CLUSTER_PEERNAME: cluster2
+      CLUSTER_IPFSHTTP_NODEMULTIADDRESS: /dns4/kubo2/tcp/5001
+      CLUSTER_CRDT_TRUSTEDPEERS: '*'
+      CLUSTER_DISCOVERY_MDNS_ENABLED: "true"
+      CLUSTER_RESTAPI_HTTPLISTENMULTIADDRESS: /ip4/0.0.0.0/tcp/9094
+      CLUSTER_MONITORPINGINTERVAL: 2s
+    volumes:
+      - clusterdata2:/data/ipfs-cluster
+    healthcheck:
+      test: ["CMD-SHELL", "ipfs-cluster-ctl id >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
 
   backend:
-    build: .
+    build:
+      context: .
+      args:
+        VITE_REGISTRY_ADDRESS: ${VITE_REGISTRY_ADDRESS:-}
+        VITE_REGISTRY_CHAIN_ID: ${VITE_REGISTRY_CHAIN_ID:-11155111}
+        VITE_SEPOLIA_RPC_URL: ${VITE_SEPOLIA_RPC_URL:-https://ethereum-sepolia-rpc.publicnode.com}
+        VITE_IPFS_GATEWAYS: ${VITE_IPFS_GATEWAYS:-https://ipfs.io/ipfs,https://dweb.link/ipfs}
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
-      kubo:
+      kubo0:
         condition: service_healthy
-      ipfs-cluster:
-        condition: service_started
+      kubo1:
+        condition: service_healthy
+      kubo2:
+        condition: service_healthy
+      cluster0:
+        condition: service_healthy
+      cluster1:
+        condition: service_healthy
+      cluster2:
+        condition: service_healthy
     environment:
+      QMAIL_ENV: production
       QMAIL_DOMAIN: ${QMAIL_DOMAIN:-localhost:8000}
-      QMAIL_DATABASE_URL: postgresql+asyncpg://qmail:${POSTGRES_PASSWORD:-qmail}@postgres:5432/qmail
+      QMAIL_DATABASE_URL: postgresql+asyncpg://qmail:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/qmail
       QMAIL_REDIS_URL: redis://redis:6379/0
-      QMAIL_SERVER_SECRET: ${QMAIL_SERVER_SECRET:-change-me-to-a-long-random-string}
+      QMAIL_SERVER_SECRET: ${QMAIL_SERVER_SECRET:?Set QMAIL_SERVER_SECRET in .env}
+      QMAIL_CLUSTER_SECRET: ${CLUSTER_SECRET:?Set CLUSTER_SECRET in .env}
       QMAIL_IPFS_PROVIDER: kubo
-      QMAIL_KUBO_API: http://kubo:5001
-      QMAIL_CLUSTER_API: http://ipfs-cluster:9094
+      QMAIL_KUBO_API: http://kubo0:5001,http://kubo1:5001,http://kubo2:5001
+      QMAIL_CLUSTER_API: http://cluster0:9094
       QMAIL_IPFS_REPLICAS: "3"
       QMAIL_REGISTRY_CONTRACT: ${QMAIL_REGISTRY_CONTRACT:-}
       QMAIL_REGISTRY_SIGNER_KEY: ${QMAIL_REGISTRY_SIGNER_KEY:-}
-      QMAIL_REGISTRY_CHAIN_ID: "11155111"
+      QMAIL_REGISTRY_CHAIN_ID: ${QMAIL_REGISTRY_CHAIN_ID:-11155111}
       QMAIL_AUTO_CREATE_SCHEMA: "0"
     ports:
       - "8000:8000"
@@ -94,5 +180,9 @@ services:
 volumes:
   pgdata:
   redisdata:
-  ipfsdata:
-  clusterdata:
+  ipfsdata0:
+  ipfsdata1:
+  ipfsdata2:
+  clusterdata0:
+  clusterdata1:
+  clusterdata2:

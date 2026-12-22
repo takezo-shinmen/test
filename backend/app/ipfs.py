@@ -160,6 +160,10 @@ class IPFSClient:
         with self._lock:
             self._cache.pop(cid, None)
 
+    @property
+    def kubo_apis(self) -> list[str]:
+        return [x.strip().rstrip("/") for x in self.s.kubo_api.split(",") if x.strip()]
+
     def _cluster_pin(self, cid: str) -> None:
         if not self.s.cluster_api:
             return
@@ -190,10 +194,19 @@ class IPFSClient:
                 r.raise_for_status()
                 remote = (r.json().get("data") or {}).get("cid")
             elif p == "kubo":
-                r = httpx.post(f"{self.s.kubo_api}/api/v0/add", params={"cid-version": 0, "pin": "true"},
-                               files={"file": ("qmail.json", data)}, timeout=self.s.ipfs_timeout)
-                r.raise_for_status()
-                remote = r.json().get("Hash")
+                remote = None
+                errors = []
+                for api in self.kubo_apis or [self.s.kubo_api.rstrip("/")]:
+                    try:
+                        r = httpx.post(f"{api}/api/v0/add", params={"cid-version": 0, "pin": "true"},
+                                       files={"file": ("qmail.json", data)}, timeout=self.s.ipfs_timeout)
+                        r.raise_for_status()
+                        remote = r.json().get("Hash")
+                        break
+                    except Exception as e:
+                        errors.append(f"{api}: {e}")
+                if remote is None:
+                    raise IPFSError("all Kubo nodes failed: " + "; ".join(errors))
                 self._cluster_pin(local)
             else:
                 raise IPFSError(f"unknown IPFS provider {p!r}")
@@ -222,10 +235,17 @@ class IPFSClient:
                 except Exception:
                     pass
             if p == "kubo":
-                httpx.post(f"{self.s.kubo_api}/api/v0/pin/rm",
-                           params={"arg": cid, "recursive": "true"},
-                           timeout=self.s.ipfs_timeout)
-                httpx.post(f"{self.s.kubo_api}/api/v0/repo/gc", timeout=max(30.0, self.s.ipfs_timeout))
+                errors = []
+                for api in self.kubo_apis or [self.s.kubo_api.rstrip("/")]:
+                    try:
+                        httpx.post(f"{api}/api/v0/pin/rm",
+                                   params={"arg": cid, "recursive": "true"},
+                                   timeout=self.s.ipfs_timeout)
+                        httpx.post(f"{api}/api/v0/repo/gc", timeout=max(30.0, self.s.ipfs_timeout))
+                    except Exception as e:
+                        errors.append(f"{api}: {e}")
+                if errors and len(errors) == len(self.kubo_apis or [self.s.kubo_api.rstrip("/")]):
+                    raise IPFSError("unpin failed on all Kubo nodes: " + "; ".join(errors))
             elif p == "pinata":
                 if self.s.pinata_jwt:
                     httpx.delete(f"https://api.pinata.cloud/pinning/unpin/{cid}",
@@ -254,15 +274,16 @@ class IPFSClient:
             pass
         errors = []
         if self.s.ipfs_provider == "kubo":
-            try:
-                r = httpx.post(f"{self.s.kubo_api}/api/v0/cat", params={"arg": cid},
-                               timeout=self.s.ipfs_timeout)
-                r.raise_for_status()
-                if verify_cid(cid, r.content):
-                    return r.content
-                errors.append("kubo: content does not match CID")
-            except Exception as e:
-                errors.append(f"kubo: {e}")
+            for api in self.kubo_apis or [self.s.kubo_api.rstrip("/")]:
+                try:
+                    r = httpx.post(f"{api}/api/v0/cat", params={"arg": cid},
+                                   timeout=self.s.ipfs_timeout)
+                    r.raise_for_status()
+                    if verify_cid(cid, r.content):
+                        return r.content
+                    errors.append(f"{api}: content does not match CID")
+                except Exception as e:
+                    errors.append(f"{api}: {e}")
         for gw in self.s.ipfs_gateways:
             try:
                 r = httpx.get(gw.rstrip("/") + "/" + cid, timeout=self.s.ipfs_timeout,

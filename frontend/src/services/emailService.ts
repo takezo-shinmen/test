@@ -1,6 +1,6 @@
 import * as q from '../crypto/qmail';
 import { computeCidV0, verifyCid } from '../crypto/cid';
-import { solvePow } from '../crypto/pow';
+import { signDelivery, solvePow, solveUploadPow } from '../crypto/pow';
 import { lookupChainRecord } from './registry';
 import type { Email, EmailAttachment } from '../types';
 
@@ -523,16 +523,28 @@ export function logout(address: string) {
 }
 
 // ------------------------------------------------------------ uploads ------
-async function uploadBlob(base: string, data: Uint8Array, token?: string): Promise<string> {
+async function uploadBlob(base: string, data: Uint8Array, difficulty: number,
+  ticket?: string): Promise<string> {
+  const body: Record<string, unknown> = { data: q.toB64(data) };
+  if (ticket) {
+    body.ticket = ticket;
+  } else {
+    const expires = Math.floor(Date.now() / 1000) + 300;
+    body.pow = { nonce: await solveUploadPow(data, expires, difficulty), expires };
+  }
   const r = await callBase<{ cid: string }>(base, '/blobs', {
-    token, body: { data: q.toB64(data) }, timeout: 30000,
+    body, timeout: 30000,
   });
   if (!verifyCid(r.cid, data)) throw new Error('Server returned a CID that does not match the uploaded data');
   return r.cid;
 }
-async function uploadBlobs(base: string, items: { cid: string; data: Uint8Array }[], token?: string) {
+async function uploadBlobs(base: string, items: { cid: string; data: Uint8Array }[],
+  token?: string, difficulty = 16) {
+  const ticket = token
+    ? (await callBase<{ ticket: string }>(base, '/blobs/ticket', { token, body: {} })).ticket
+    : undefined;
   for (let i = 0; i < items.length; i += 4) {
-    await Promise.all(items.slice(i, i + 4).map((it) => uploadBlob(base, it.data, token)));
+    await Promise.all(items.slice(i, i + 4).map((it) => uploadBlob(base, it.data, difficulty, ticket)));
   }
 }
 const b64ToBytes = (b64: string) => q.fromB64(b64);
@@ -547,13 +559,14 @@ function bodyChunkCap(info: ServerInfo) {
 
 async function signedEnvelopeFor(
   base: string, info: ServerInfo, token: string | undefined, toName: string,
-  envelope: q.Envelope, sender: string,
+  envelope: q.Envelope, sender: string, dsaSecret: Uint8Array,
 ): Promise<void> {
   const expires = Math.floor(Date.now() / 1000) + 300;
   const nonce = await solvePow(toName, envelope, expires, info.pow_difficulty);
   const payload = {
     to: toName, from: sender, envelope,
     pow: { nonce, expires },
+    signature: signDelivery(toName, sender, envelope, expires, dsaSecret),
   };
   let lastErr: unknown;
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -653,10 +666,10 @@ export async function send(me: string, toInput: string, subject: string, body: s
         const uniqueChunks = new Set([...chunkItems.map((c) => c.cid), ...blobCids]);
         if (uniqueChunks.size > info.max_chunks)
           throw new Error(`Message needs ${uniqueChunks.size} encrypted chunks; this server allows ${info.max_chunks}`);
-        await uploadBlobs(base, [...chunkItems, ...attachmentBlobs]);
+        await uploadBlobs(base, [...chunkItems, ...attachmentBlobs], undefined, info.pow_difficulty);
         const env: q.Envelope = { ...sealed.envelope };
         if (chunkItems.length) env.chunks = chunkItems.map((c) => c.cid);
-        await signedEnvelopeFor(base, info, undefined, to.name, env, me);
+        await signedEnvelopeFor(base, info, undefined, to.name, env, me, s.keys.dsaSecret);
         recipientDelivered = true;
         usedServers++;
         deliveredAnywhere++;
@@ -688,7 +701,7 @@ export async function send(me: string, toInput: string, subject: string, body: s
     if (uniqueChunks.size > ownInfo.max_chunks)
       throw new Error(`Message needs ${uniqueChunks.size} encrypted chunks; this server allows ${ownInfo.max_chunks}`);
     const ownBase = parseAddress(me).base;
-    await uploadBlobs(ownBase, [...chunkItems, ...attachmentBlobs], s.token);
+    await uploadBlobs(ownBase, [...chunkItems, ...attachmentBlobs], s.token, ownInfo.pow_difficulty);
     const env: q.Envelope = { ...sealed.envelope };
     if (chunkItems.length) env.chunks = chunkItems.map((c) => c.cid);
     await call(me, '/sent', { token: s.token, body: { envelope: env, recipients: parsed.map((p) => p.address) } });
@@ -720,7 +733,7 @@ async function rearchive(s: Session, row: Row, opened: q.Opened, keptBlobCids: s
   const chunkItems = sealed.extra.map((data) => ({ cid: computeCidV0(data), data }));
   const newEnv: q.Envelope = { ...sealed.envelope };
   if (chunkItems.length) newEnv.chunks = chunkItems.map((c) => c.cid);
-  await uploadBlobs(parseAddress(s.address).base, chunkItems, s.token);
+  await uploadBlobs(parseAddress(s.address).base, chunkItems, s.token, info.pow_difficulty);
   const r = await call<{ cid: string }>(s.address, `/mail/${row.id}/rearchive`, {
     token: s.token, body: { envelope: newEnv },
   });

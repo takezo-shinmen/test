@@ -77,8 +77,10 @@ blobs = Table(
     Column("cid", String(128), primary_key=True),
     Column("size", Integer, nullable=False),
     Column("owner", String(64), nullable=True),
+    Column("uploader_key", String(64), nullable=True),
     Column("created_at", String(64), nullable=False),
 )
+Index("idx_blobs_uploader_created", blobs.c.uploader_key, blobs.c.created_at)
 
 blocks = Table(
     "blocks", metadata,

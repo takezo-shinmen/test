@@ -77,6 +77,11 @@ Prerequisites: Python 3.11+, Node 22+, and an IPFS provider (Kubo daemon or
 Pinata JWT; the old local-disk provider was removed — `local` now raises an
 error). `mock` exists only for automated tests/E2E.
 
+Local setup uses `backend/.env.example` (127.0.0.1 host names, SQLite fallback,
+`QMAIL_ENV=development`). The Docker stack has a separate
+`backend/.env.docker.example` and root `.env.example` with Compose host names
+(`postgres`, `redis`, `kubo0..2`, `cluster0`) and `QMAIL_ENV=production`.
+
 ```powershell
 cd frontend
 npm ci
@@ -86,8 +91,7 @@ cd ..\backend
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 Copy-Item .env.example .env
-# Edit .env: set QMAIL_AUTO_CREATE_SCHEMA=1 and QMAIL_DATABASE_URL= for a quick
-# SQLite run, or point QMAIL_DATABASE_URL at PostgreSQL and run alembic upgrade head.
+# .env.example already points at localhost Kubo/:5001 and SQLite; adjust if needed.
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --env-file .env --port 8000
 ```
 
@@ -103,19 +107,36 @@ For a second local server use another port (for example 8001) with its own
 
 ### Full stack with Docker Compose
 
-`docker compose up --build` starts PostgreSQL, Redis, Kubo, IPFS Cluster and the
-backend (which runs `alembic upgrade head` and serves the built frontend).
-Set `QMAIL_SERVER_SECRET`, `POSTGRES_PASSWORD` and `CLUSTER_SECRET`. The single
-Cluster service demonstrates the wiring; true replication factor 3 requires at
-least three IPFS/Cluster peers (or point `QMAIL_CLUSTER_API` at an external
-cluster). Docker Compose was not executed in the authoring environment (Docker
-not installed there).
+Copy the root `.env.example` to `.env` and replace `POSTGRES_PASSWORD`,
+`QMAIL_SERVER_SECRET` and `CLUSTER_SECRET` with long random values (the
+Compose file requires them). Then `docker compose up --build` starts PostgreSQL,
+Redis, three Kubo nodes (`kubo0..2`), three IPFS Cluster peers (`cluster0..2`)
+and the backend (which runs `alembic upgrade head` and serves the built
+frontend). Production mode (`QMAIL_ENV=production`) refuses missing or default
+server/database/cluster secrets; `QMAIL_ENV=development` is the explicit local
+mode. The Docker Compose stack was not executed in the authoring environment
+(Docker not installed there).
+
+Web3/IPFS frontend settings are Docker build arguments in `Dockerfile` and
+`docker-compose.yml`: `VITE_REGISTRY_ADDRESS`, `VITE_REGISTRY_CHAIN_ID`,
+`VITE_SEPOLIA_RPC_URL`, `VITE_IPFS_GATEWAYS`. Set them in root `.env` before
+building. Testing against a deployed Sepolia contract requires Foundry, a
+funded deployer key and Sepolia RPC access; this was not run in the authoring
+environment.
 
 ### IPFS replication and limits
 
-- Provider `kubo` is the default and requires Kubo. If `QMAIL_CLUSTER_API` is
-  set, pins are requested with replication factor `QMAIL_IPFS_REPLICAS=3`.
-- Uploaded blocks are ciphertext or signed public documents only.
+- Provider `kubo` is the default and requires Kubo. `QMAIL_KUBO_API` accepts a
+  comma-separated list; Compose lists all three Kubo APIs so reads fail over if
+  one node is down. If `QMAIL_CLUSTER_API` is set, pins are requested with
+  replication factor `QMAIL_IPFS_REPLICAS=3` across the three Cluster peers.
+- Uploaded blocks are ciphertext or signed public documents only. `/api/blobs`
+  requires either proof-of-work bound to the uploaded bytes or a short-lived
+  HMAC-signed ticket issued to a logged-in user.
+- Anonymous upload controls: per-IP byte quota (`QMAIL_MAX_UPLOAD_BYTES_PER_IP`
+  per `QMAIL_UPLOAD_IP_WINDOW`), total blob storage limit
+  (`QMAIL_MAX_TOTAL_BLOB_BYTES`), and periodic unpinning of old unreferenced
+  blobs (`QMAIL_BLOB_GC_INTERVAL`, `QMAIL_BLOB_TTL`).
 - Limits are advertised by `/api/info` and shown in Compose:
   clear message 5 MB, attachments 10 MB, 256 encrypted chunks, envelope
   180 KB per chunk (body chunk cap ~64 KB, attachment chunk 48 KB). In practice
@@ -139,6 +160,20 @@ encrypted attachment, Bob reads/verifies it on B, B is stopped, Alice sends
 again during the outage using the signed on-chain server list to reach C, Bob
 logs into C with the separate login key and reads both messages, and Alice
 recovers her account with her recovery key.
+
+### Real-browser smoke test
+
+With a built frontend and Chrome (or Edge/Chromium via `CHROME_PATH`):
+
+```sh
+cd frontend && npm ci && npm run build && cd ..
+node e2e/browser-smoke.mjs
+```
+
+It drives two headless Chrome instances over the DevTools protocol against a
+real backend and verifies register, send with attachment, decrypting the
+attachment in the recipient UI, reply, delete, logout and login with the
+existing account.
 
 ## Backup servers
 
@@ -289,11 +324,18 @@ No remote release artifact was published from this environment; publish the
 - **TOFU**: first contact pins keys; a later key change blocks sending/reading
   until the user explicitly trusts the new fingerprint. The on-chain record
   helps discovery, not a guarantee that the chain itself is honest/available.
-- **Registration name enumeration**: the registration endpoint returns 409 for a
-  taken name, so it reveals whether a name is free on that server; `/api/salt`
-  itself returns a stable fake salt for unknown names and rate limits apply.
+- **Account-name enumeration cannot be fully hidden**: registration returns 409
+  for a taken name, and `/api/users/{name}` plus delivery return 404 for unknown
+  names because senders need real public keys to encrypt. `/api/salt` returns a
+  stable fake salt, and lookup/delivery-lookup endpoints apply strict per-IP
+  rate limits (`QMAIL_LOOKUP_LIMIT` per `QMAIL_LOOKUP_WINDOW`) to make bulk
+  discovery impractical.
+- **Sender proof does not hide delivery metadata**: block lists and the
+  known-contact Inbox rule apply only to senders who prove their ML-DSA
+  identity with a delivery signature verified against their published key.
+  Unproven senders always go to **Requests** and are limited by IP after
+  proof-of-work is checked.
 - **Password changes are not replicated** to already-provisioned backup accounts.
-- **Single-node Compose/IPFS Cluster** does not provide 3 replicas by itself.
 - **No spam filtering**, no HTML mail rendering, and a browser bundle-size
   warning from viem (~680 KB JS, ~215 KB gzip).
 

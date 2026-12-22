@@ -13,8 +13,10 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import time
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any
 
@@ -119,6 +121,7 @@ class DeliverIn(BaseModel):
     sender: str = Field(alias="from", pattern=ADDRESS)
     envelope: Envelope
     pow: PowIn
+    signature: str | None = Field(default=None, max_length=6000)
 
 
 class SentIn(BaseModel):
@@ -128,6 +131,8 @@ class SentIn(BaseModel):
 
 class BlobIn(BaseModel):
     data: str = Field(max_length=300_000)
+    pow: PowIn | None = None
+    ticket: str | None = Field(default=None, max_length=4096)
 
 
 class ServerListIn(BaseModel):
@@ -173,10 +178,70 @@ class RearchiveIn(BaseModel):
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or load_settings()
+    settings.validate()
     db = Database(settings.db_path, settings.database_url, settings.auto_create_schema)
     ipfs.configure(settings)
     limiter = RateLimiter(settings.redis_url)
-    app = FastAPI(title="Q-Mail server", docs_url=None, redoc_url=None, openapi_url=None)
+
+    async def cleanup_old_blobs(now: float | None = None) -> int:
+        """Unpin and forget old unreferenced uploads (periodic GC)."""
+        now = time.time() if now is None else now
+        cutoff = datetime.fromtimestamp(now - settings.blob_ttl, tz=timezone.utc).isoformat()
+        async with db.connect() as c:
+            rows = (await c.execute(select(blobs.c.cid).where(
+                blobs.c.created_at < cutoff))).all()
+        candidates = [r[0] for r in rows]
+        removed: list[str] = []
+        for cid in candidates:
+            async with db.begin() as c:
+                ref = (await c.execute(select(block_refs.c.refs).where(
+                    block_refs.c.cid == cid))).first()
+                if ref and int(ref[0]) > 0:
+                    continue
+                res = await c.execute(delete(blobs).where(blobs.c.cid == cid))
+                if res.rowcount:
+                    removed.append(cid)
+            if cid in removed:
+                try:
+                    await asyncio.to_thread(ipfs.unpin_blob, cid)
+                except IPFSError:
+                    pass
+        return len(removed)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        await db.ensure_ready()
+        stop = asyncio.Event()
+
+        async def gc_loop():
+            while not stop.is_set():
+                try:
+                    await cleanup_old_blobs()
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    pass
+                try:
+                    await asyncio.wait_for(stop.wait(), timeout=max(0.05, settings.blob_gc_interval))
+                except asyncio.TimeoutError:
+                    pass
+
+        task = asyncio.create_task(gc_loop()) if settings.blob_gc_interval > 0 else None
+        try:
+            yield
+        finally:
+            stop.set()
+            if task is not None:
+                task.cancel()
+                try:
+                    await task
+                except (asyncio.CancelledError, Exception):
+                    pass
+            await db.dispose()
+
+    app = FastAPI(title="Q-Mail server", docs_url=None, redoc_url=None, openapi_url=None,
+                  lifespan=lifespan)
+    app.state.cleanup_blobs = cleanup_old_blobs
 
     app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["GET", "POST", "DELETE"],
                        allow_headers=["Authorization", "Content-Type"])
@@ -208,6 +273,87 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         who = who or (request.client.host if request.client else "unknown")
         if not await limiter.allow(f"{what}:{who}", limit, window):
             raise HTTPException(429, "Too many requests - wait a few minutes")
+
+    def client_ip(request: Request) -> str:
+        return request.client.host if request.client else "unknown"
+
+    def uploader_key(ip: str) -> str:
+        return hmac.new(settings.server_secret.encode(), f"upload-ip:{ip}".encode(),
+                        hashlib.sha256).hexdigest()[:32]
+
+    def issue_upload_ticket(name: str, ip: str) -> str:
+        exp = int(time.time()) + settings.upload_ticket_ttl
+        payload = json.dumps({"sub": name, "ip": ip, "exp": exp},
+                             sort_keys=True, separators=(",", ":")).encode()
+        body = base64.urlsafe_b64encode(payload).decode().rstrip("=")
+        sig = hmac.new(settings.server_secret.encode(),
+                       b"qmail-upload-ticket\n" + body.encode(), hashlib.sha256).digest()
+        return body + "." + base64.urlsafe_b64encode(sig).decode().rstrip("=")
+
+    def verify_upload_ticket(ticket: str, ip: str) -> str | None:
+        try:
+            body, sig_part = ticket.split(".", 1)
+            payload = base64.urlsafe_b64decode(body + "=" * (-len(body) % 4))
+            sig = base64.urlsafe_b64decode(sig_part + "=" * (-len(sig_part) % 4))
+            want = hmac.new(settings.server_secret.encode(),
+                            b"qmail-upload-ticket\n" + body.encode(), hashlib.sha256).digest()
+            if not hmac.compare_digest(sig, want):
+                return None
+            data = json.loads(payload)
+            if int(data["exp"]) <= time.time() or data.get("ip") != ip:
+                return None
+            return str(data["sub"])
+        except Exception:
+            return None
+
+    sender_key_cache: dict[str, tuple[float, bytes]] = {}
+
+    async def sender_dsa_key(sender: str, c: AsyncConnection) -> bytes | None:
+        user_part, host = sender.split("@", 1)
+        if host == settings.domain.lower():
+            u = await get_user(c, user_part)
+            return bytes(u["dsa_pub"]) if (u and u["dsa_pub"]) else None
+        now = time.time()
+        cached = sender_key_cache.get(sender)
+        if cached and cached[0] > now:
+            return cached[1]
+        host_name = host.split(":")[0]
+        scheme = "http" if (settings.proxy_allow_private and
+                            host_name in ("localhost", "127.0.0.1", "::1")) else "https"
+        try:
+            raw_resp = await proxy.safe_get(
+                f"{scheme}://{host}/api/users/{user_part}", settings.proxy_max_bytes,
+                timeout=5.0, allow_private=settings.proxy_allow_private)
+            data = json.loads(raw_resp)
+            raw = base64.b64decode(data["raw"], validate=True)
+            cid = str(data["cid"])
+            if not ipfs.verify_cid(cid, raw):
+                return None
+            keys = ipfs.parse_key_bundle(raw)
+            if base64.b64encode(keys.dilithium).decode() != data.get("dsa_pub"):
+                return None
+        except Exception:
+            return None
+        if len(sender_key_cache) > 1024:
+            sender_key_cache.clear()
+        sender_key_cache[sender] = (now + 300, keys.dilithium)
+        return keys.dilithium
+
+    async def verify_sender_proof(sender: str, to: str, env_dict: dict, expires: int,
+                                  signature: str | None, c: AsyncConnection) -> bool:
+        if not signature:
+            return False
+        try:
+            sig = base64.b64decode(signature, validate=True)
+            if len(sig) != 3309:
+                return False
+            dsa = await sender_dsa_key(sender, c)
+            if not dsa:
+                return False
+            msg = pow.delivery_message(to, sender, env_dict, expires)
+            return bool(ML_DSA_65.verify(dsa, msg, sig, ctx=pow.DELIVERY_CTX))
+        except Exception:
+            return False
 
     token_hash = lambda t: hashlib.sha256(t.encode()).digest()
 
@@ -476,7 +622,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # ------------------------------------------------------------- lookup ----
     @app.get("/api/users/{name}")
     async def lookup(name: str, request: Request):
-        await throttle(request, "lookup", 600, 900)
+        # Account names are enumerable because senders need real public keys;
+        # strict per-IP limits make bulk discovery impractical.
+        await throttle(request, "lookup", settings.lookup_limit, settings.lookup_window)
         async with db.connect() as c:
             u = await get_user(c, name)
         if not u:
@@ -625,23 +773,82 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await drop_unpinned([cid])
             raise HTTPException(409, "Duplicate message")
 
+    @app.post("/api/blobs/ticket")
+    async def blob_ticket(request: Request, name: str = Depends(current)):
+        await throttle(request, "blob-ticket", 60, 3600, name)
+        return {
+            "ticket": issue_upload_ticket(name, client_ip(request)),
+            "expires": int(time.time()) + settings.upload_ticket_ttl,
+        }
+
     @app.post("/api/blobs")
     async def upload_blob(body: BlobIn, request: Request, owner: str | None = Depends(optional_current)):
+        ip = client_ip(request)
         await throttle(request, "blobs", 300, 3600)
         data = unb64(body.data, max_size=settings.max_blob_bytes)
         if len(data) > ipfs.MAX_SINGLE_BLOCK - 1024:
             raise HTTPException(413, "Chunk too large")
         if not data:
             raise HTTPException(400, "Empty chunk")
+
+        use_pow = False
+        pow_digest: str | None = None
+        if body.ticket:
+            ticket_owner = verify_upload_ticket(body.ticket, ip)
+            if ticket_owner is None:
+                raise HTTPException(401, "Invalid or expired upload ticket")
+            if owner and owner != ticket_owner:
+                raise HTTPException(403, "Upload ticket belongs to another account")
+            owner = owner or ticket_owner
+        elif body.pow:
+            if not pow.check_expiry(body.pow.expires, settings.pow_ttl):
+                raise HTTPException(400, "Proof-of-work expired")
+            if not pow.valid_upload_solution(data, body.pow.expires, body.pow.nonce,
+                                             settings.pow_difficulty):
+                raise HTTPException(400, "Invalid proof-of-work")
+            pow_digest = pow.upload_solution_digest(data, body.pow.expires, body.pow.nonce)
+            use_pow = True
+        else:
+            raise HTTPException(401, "Proof-of-work or upload ticket required")
+
+        cid = ipfs.compute_cid_v0(data)
+        now = time.time()
+        cutoff = datetime.fromtimestamp(now - settings.upload_ip_window,
+                                        tz=timezone.utc).isoformat()
+        uk = uploader_key(ip)
+        existing = False
+        async with db.begin() as c:
+            await c.execute(delete(used_pow).where(used_pow.c.expires < now))
+            if use_pow:
+                try:
+                    await c.execute(insert(used_pow).values(
+                        digest=pow_digest, expires=body.pow.expires))
+                except IntegrityError:
+                    raise HTTPException(400, "Proof-of-work already used")
+            row = (await c.execute(select(blobs.c.cid).where(blobs.c.cid == cid))).first()
+            if row:
+                existing = True
+            else:
+                total = (await c.execute(select(
+                    func.coalesce(func.sum(blobs.c.size), 0)))).scalar_one()
+                if int(total) + len(data) > settings.max_total_blob_bytes:
+                    raise HTTPException(507, "Total blob storage limit reached")
+                ip_used = (await c.execute(select(func.coalesce(func.sum(blobs.c.size), 0)).where(
+                    and_(blobs.c.uploader_key == uk, blobs.c.created_at >= cutoff)))).scalar_one()
+                if int(ip_used) + len(data) > settings.max_upload_bytes_per_ip:
+                    raise HTTPException(413, "Upload byte limit exceeded for this IP")
+        if existing:
+            return {"cid": cid}
         try:
-            cid = await asyncio.to_thread(ipfs.upload_blob, data)
+            await asyncio.to_thread(ipfs.upload_blob, data)
         except IPFSError as e:
             raise HTTPException(502, f"Could not publish chunk: {e}")
         async with db.begin() as c:
-            existing = (await c.execute(select(blobs.c.cid).where(blobs.c.cid == cid))).first()
-            if not existing:
-                await c.execute(insert(blobs).values(cid=cid, size=len(data),
-                                                     owner=owner, created_at=now_iso()))
+            existing_row = (await c.execute(select(blobs.c.cid).where(blobs.c.cid == cid))).first()
+            if not existing_row:
+                await c.execute(insert(blobs).values(
+                    cid=cid, size=len(data), owner=owner, uploader_key=uk,
+                    created_at=now_iso()))
         return {"cid": cid}
 
     @app.get("/api/ipfs/{cid}")
@@ -676,12 +883,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/deliver")
     async def deliver(body: DeliverIn, request: Request):
-        """Open to anyone, like inbound email; recipients verify signatures themselves."""
-        ip = request.client.host if request.client else "unknown"
-        await throttle(request, "deliver", 60, 600)
-        await throttle(request, "deliver-to", 120, 600, body.to)
-        await throttle(request, "deliver-from-ip", 40, 600, f"{body.sender}|{ip}")
-        await throttle(request, "deliver-sender", 30, 600, body.sender)
+        """Open to anyone, like inbound email.
+
+        Proof-of-work is checked before any per-sender accounting so forged
+        `from` values cannot rate-limit a real sender.  Only a sender whose
+        ML-DSA signature verifies against their published key is "proven" and
+        subject to per-sender limits, block lists and the known-contact Inbox
+        rule.  Unproven senders always land in Requests and are limited by IP.
+        """
         env_dict = body.envelope.model_dump()
         if not env_dict.get("chunks"):
             env_dict.pop("chunks", None)
@@ -696,7 +905,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                   settings.pow_difficulty):
             raise HTTPException(400, "Invalid proof-of-work")
         digest = pow.solution_digest(body.to, env_dict, body.pow.expires, body.pow.nonce)
+
+        await throttle(request, "deliver-ip", settings.deliver_ip_limit,
+                       settings.deliver_ip_window)
         sender = body.sender.strip().lower()
+        async with db.connect() as c:
+            u = await get_user(c, body.to)
+            if not u:
+                await throttle(request, "deliver-lookup", settings.lookup_limit,
+                               settings.lookup_window)
+                raise HTTPException(404, "No such account on this server")
+            proven = await verify_sender_proof(sender, body.to, env_dict,
+                                               body.pow.expires, body.signature, c)
+        if proven:
+            await throttle(request, "deliver-sender", settings.deliver_sender_limit,
+                           settings.deliver_sender_window, sender)
+        await throttle(request, "deliver-to", settings.deliver_to_limit,
+                       settings.deliver_to_window, body.to)
         async with db.begin() as c:
             u = await get_user(c, body.to)
             if not u:
@@ -707,13 +932,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                                         expires=body.pow.expires))
             except IntegrityError:
                 raise HTTPException(400, "Proof-of-work already used")
-            blocked = (await c.execute(select(blocks.c.sender).where(
-                and_(blocks.c.owner == body.to, blocks.c.sender == sender)))).first()
-            if blocked:
-                raise HTTPException(403, "Sender is blocked")
-            known = (await c.execute(select(contacts.c.address).where(
-                and_(contacts.c.owner == body.to, contacts.c.address == sender)))).first()
-        folder = "inbox" if known else "requests"
+            known = False
+            if proven:
+                blocked = (await c.execute(select(blocks.c.sender).where(
+                    and_(blocks.c.owner == body.to, blocks.c.sender == sender)))).first()
+                if blocked:
+                    raise HTTPException(403, "Sender is blocked")
+                known = bool((await c.execute(select(contacts.c.address).where(
+                    and_(contacts.c.owner == body.to, contacts.c.address == sender)))).first())
+        folder = "inbox" if (proven and known) else "requests"
         await store(body.to, folder, body.envelope)
         return {"ok": True, "folder": folder}
 
@@ -1022,4 +1249,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     return app
 
 
-app = create_app()
+def __getattr__(name: str):
+    """Create the module-level ASGI app lazily so importing create_app never
+    requires production secrets; `uvicorn app.main:app` still resolves it."""
+    if name == "app":
+        global app
+        app = create_app()
+        return app
+    raise AttributeError(name)

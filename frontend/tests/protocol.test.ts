@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
+import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
 import * as q from '../src/crypto/qmail';
 import { computeCidV0, isCid, verifyCid } from '../src/crypto/cid';
-import { canonicalEnvelope, powChallenge, solvePow, verifyPow } from '../src/crypto/pow';
+import {
+  canonicalEnvelope, deliveryMessage, powChallenge, signDelivery, solvePow,
+  solveUploadPow, verifyPow, verifyUploadPow,
+} from '../src/crypto/pow';
 
 const enc = new TextEncoder();
 const bob = q.generateKeys();
@@ -40,6 +44,27 @@ describe('proof of work', () => {
     expect(verifyPow('carol@b.test', env, expires, nonce, 8)).toBe(false);
     expect(verifyPow('bob@b.test', { ...env, body_ct: 'eA==' }, expires, nonce, 8)).toBe(false);
     expect(verifyPow('bob@b.test', env, expires + 1, nonce, 8)).toBe(false);
+  });
+
+  it('solves upload PoW bound to exact bytes and expiry', async () => {
+    const data = enc.encode('encrypted attachment chunk');
+    const expires = 1_900_000_000;
+    const nonce = await solveUploadPow(data, expires, 8);
+    expect(verifyUploadPow(data, expires, nonce, 8)).toBe(true);
+    expect(verifyUploadPow(enc.encode('other bytes'), expires, nonce, 8)).toBe(false);
+    expect(verifyUploadPow(data, expires + 1, nonce, 8)).toBe(false);
+  });
+
+  it('signs a delivery proof bound to recipient, sender, envelope and expiry', () => {
+    const expires = 1_900_000_000;
+    const sig = q.fromB64(signDelivery('bob@b.test', 'alice@a.test', env, expires, alice.dsaSecret));
+    const msg = deliveryMessage('bob@b.test', 'alice@a.test', env, expires);
+    const ctx = enc.encode('qmail-deliver');
+    expect(ml_dsa65.verify(sig, msg, alice.dsa, { context: ctx })).toBe(true);
+    expect(ml_dsa65.verify(sig, deliveryMessage('carol@b.test', 'alice@a.test', env, expires),
+      alice.dsa, { context: ctx })).toBe(false);
+    expect(ml_dsa65.verify(sig, deliveryMessage('bob@b.test', 'alice@a.test', env, expires + 1),
+      alice.dsa, { context: ctx })).toBe(false);
   });
 });
 

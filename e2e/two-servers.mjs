@@ -37,6 +37,7 @@ function start(port, extra = {}) {
     QMAIL_IPFS_PROVIDER: 'mock',
     QMAIL_POW_DIFFICULTY: '4',
     QMAIL_PROXY_ALLOW_PRIVATE: '1',
+    QMAIL_ENV: 'development',
     QMAIL_SERVER_SECRET: 'e2e-secret',
     QMAIL_WEB_DIR: path.join(root, 'frontend', 'dist'),
     ...extra,

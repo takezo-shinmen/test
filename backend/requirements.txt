@@ -5,7 +5,7 @@ pydantic==2.14.4
 cryptography==51.0.1
 kyber-py==1.2.0
 dilithium-py==1.5.1
-SQLAlchemy==2.1.10
+SQLAlchemy[asyncio]==2.1.10
 asyncpg==0.32.0
 aiosqlite==0.22.1
 alembic==1.20.1

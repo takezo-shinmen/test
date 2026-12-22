@@ -53,6 +53,33 @@ def deliver(c, to, sender="alice@a.test", env=None, expires=None):
     })
 
 
+def deliver_signed(c, to, sender, dsa, env=None, expires=None):
+    env = env or envelope()
+    expires = expires or int(time.time()) + 300
+    d = {k: v for k, v in env.items()}
+    nonce = pow.mine(to, d, expires, DIFF)
+    msg = pow.delivery_message(to, sender, d, expires)
+    signature = base64.b64encode(ML_DSA_65.sign(dsa[1], msg, ctx=pow.DELIVERY_CTX)).decode()
+    return c.post("/api/deliver", json={
+        "to": to, "from": sender, "envelope": env,
+        "pow": {"nonce": nonce, "expires": expires}, "signature": signature,
+    })
+
+
+def upload_chunk(c, raw_b64, token=None):
+    payload = {"data": raw_b64}
+    headers = auth(token) if token else {}
+    if token:
+        ticket = c.post("/api/blobs/ticket", headers=headers, json={})
+        assert ticket.status_code == 200, ticket.text
+        payload["ticket"] = ticket.json()["ticket"]
+    else:
+        expires = int(time.time()) + 300
+        data = base64.b64decode(raw_b64)
+        payload["pow"] = {"nonce": pow.mine_upload(data, expires, DIFF), "expires": expires}
+    return c.post("/api/blobs", headers=headers, json=payload)
+
+
 def test_accounts_login_logout_and_salt_hiding(tmp_path):
     with mk(tmp_path) as c:
         t, key, _ = register(c, "alice")
@@ -130,7 +157,7 @@ def test_recovery_requires_signed_server_challenge(tmp_path):
 def test_pow_requests_blocks_and_quotas(tmp_path):
     with mk(tmp_path, mailbox_quota=8000, requests_quota=8000, sent_quota=3500, pow_difficulty=DIFF) as c:
         ta, _, _ = register(c, "alice")
-        tb, _, _ = register(c, "bob")
+        tb, _, dbob = register(c, "bob")
         # Unknown sender lands in Requests.
         r = deliver(c, "alice", sender="stranger@far.test", env=envelope(300))
         assert r.status_code == 200 and r.json()["folder"] == "requests"
@@ -152,10 +179,10 @@ def test_pow_requests_blocks_and_quotas(tmp_path):
         bad = {"to": "alice", "from": "x@y.test", "envelope": bad_env,
                "pow": {"nonce": str(bad_nonce), "expires": bad_exp}}
         assert c.post("/api/deliver", json=bad).status_code == 400
-        # Block list rejects the sender.
-        assert c.post("/api/blocks", headers=auth(ta), json={"sender": "stranger@far.test"}).status_code == 200
-        assert deliver(c, "alice", sender="stranger@far.test").status_code == 403
-        assert c.delete("/api/blocks/stranger@far.test", headers=auth(ta)).status_code == 200
+        # Block lists only apply to proven (signed) senders.
+        assert c.post("/api/blocks", headers=auth(ta), json={"sender": "bob@localhost:8000"}).status_code == 200
+        assert deliver_signed(c, "alice", "bob@localhost:8000", dbob).status_code == 403
+        assert c.delete("/api/blocks/bob@localhost:8000", headers=auth(ta)).status_code == 200
         # Known sender (contact added by sending) goes to Inbox; inbox quota is enforced.
         c.post("/api/sent", headers=auth(ta), json={"envelope": envelope(100), "recipients": ["bob@b.test"]})
         assert c.get("/api/mail?folder=inbox", headers=auth(ta)).status_code == 200
@@ -199,7 +226,7 @@ def test_chunked_blobs_and_rearchive(tmp_path):
     with mk(tmp_path) as c:
         t, _, _ = register(c, "bob")
         chunk = b64(1000)
-        up = c.post("/api/blobs", headers=auth(t), json={"data": chunk})
+        up = upload_chunk(c, chunk, token=t)
         assert up.status_code == 200
         cid = up.json()["cid"]
         env = envelope(200, chunks=[cid])

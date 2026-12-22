@@ -17,6 +17,25 @@ jobs:
       - run: pip install -r backend/requirements.txt
       - run: pytest
         working-directory: backend
+      - name: Check server starts on a fresh install
+        working-directory: backend
+        env:
+          QMAIL_ENV: development
+          QMAIL_DB_PATH: ${{ runner.temp }}/qmail-ci-fresh.db
+          QMAIL_IPFS_PROVIDER: mock
+          QMAIL_WEB_DIR: ""
+        run: |
+          python -m uvicorn app.main:app --host 127.0.0.1 --port 8099 &
+          pid=$!
+          trap "kill $pid 2>/dev/null || true" EXIT
+          for i in $(seq 1 40); do
+            if curl -fsS http://127.0.0.1:8099/api/info; then
+              exit 0
+            fi
+            sleep 0.5
+          done
+          echo "server did not start" >&2
+          exit 1
 
   frontend:
     runs-on: ubuntu-latest
