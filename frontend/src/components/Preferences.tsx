@@ -97,8 +97,8 @@ export function Preferences() {
 
               <div className="pref-item">
                 <div className="pref-item-info">
-                  <span className="pref-item-label">Preview Pane</span>
-                  <span className="pref-item-desc">Show email content alongside list</span>
+                  <span className="pref-item-label">Preview Snippets</span>
+                  <span className="pref-item-desc">Show a short preview in the list</span>
                 </div>
                 <button
                   className={`pref-switch ${preferences.previewPane ? 'on' : ''}`}
@@ -165,7 +165,14 @@ export function Preferences() {
                 </div>
                 <button
                   className={`pref-switch ${preferences.notifications ? 'on' : ''}`}
-                  onClick={() => setPreference('notifications', !preferences.notifications)}
+                  onClick={async () => {
+                    const next = !preferences.notifications;
+                    if (next && 'Notification' in window && Notification.permission === 'default') {
+                      const perm = await Notification.requestPermission();
+                      if (perm !== 'granted') return;
+                    }
+                    setPreference('notifications', next);
+                  }}
                   role="switch"
                   aria-checked={preferences.notifications}
                 >

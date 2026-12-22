@@ -1,17 +1,19 @@
-"""
-Decentralised public-key storage on IPFS.
+"""Content-addressed storage on IPFS (Kubo + IPFS Cluster; no local provider).
 
-    upload_keys_to_ipfs(kyber_pub, dilithium_pub) -> CID      (alias: uploadKeysToIPFS)
-    fetch_keys_from_ipfs(cid)                     -> PublicKeys (alias: fetchKeysFromIPFS)
+CIDs are content hashes.  The server verifies every block it reads, and the
+browser independently verifies the CID of every key bundle and message block it
+downloads.  A CID proves integrity, not that the content is honest or that the
+uploader owns it -- trust comes from ML-DSA signatures and (optionally) the
+on-chain registry.
 
-Why the keys are tamper-proof: a CID *is* the SHA-256 of the content. We never
-trust a gateway; after every download we recompute the hash of the bytes and
-compare it to the CID. A gateway (or anyone) that serves different keys
-produces a different hash and is rejected.
-
-Providers (QMAIL_IPFS_PROVIDER): "local" (default: files on disk with real CIDs,
-NOT decentralised), "kubo" (your own IPFS node), "pinata" (hosted pinning),
-"mock" (in-memory, for tests). Every provider keeps a disk copy, hash-checked on read.
+Providers (QMAIL_IPFS_PROVIDER):
+  * "kubo"   - your own Kubo node, optionally pinned through IPFS Cluster
+               (QMAIL_CLUSTER_API + QMAIL_IPFS_REPLICAS=3).
+  * "pinata" - hosted pinning service.
+  * "mock"   - in-memory, tests only.
+The old "local" disk provider was removed: files are only accepted after they
+have been pinned through one of the providers above.  A disk *cache* may exist
+purely to speed reads and is deleted when a block is unpinned.
 """
 from __future__ import annotations
 
@@ -28,7 +30,7 @@ import httpx
 
 from .config import Settings
 
-MAX_SINGLE_BLOCK = 256 * 1024     # files up to 256 KiB are ONE block; ours is ~4 KB
+MAX_SINGLE_BLOCK = 256 * 1024
 KEM_PUB_LEN, DSA_PUB_LEN = 1184, 1952
 
 
@@ -37,8 +39,8 @@ class IPFSError(Exception):
 
 
 class PublicKeys(NamedTuple):
-    kyber: bytes        # ML-KEM-768 public key (1184 B)
-    dilithium: bytes    # ML-DSA-65 public key  (1952 B)
+    kyber: bytes
+    dilithium: bytes
 
 
 # ------------------------------------------------------------ CID maths -----
@@ -83,7 +85,6 @@ def _read_varint(b: bytes, i: int) -> tuple[int, int]:
 
 
 def _unixfs_block(content: bytes) -> bytes:
-    """The dag-pb/UnixFS node IPFS builds for a small file (what `ipfs add` hashes)."""
     inner = b"\x08\x02" + b"\x12" + _varint(len(content)) + content + b"\x18" + _varint(len(content))
     return b"\x0a" + _varint(len(inner)) + inner
 
@@ -96,17 +97,17 @@ def compute_cid_v0(content: bytes) -> str:
 
 def _digest_of_cid(cid: str) -> bytes:
     try:
-        if cid.startswith("Qm") and len(cid) == 46:                     # CIDv0
+        if cid.startswith("Qm") and len(cid) == 46:
             mh = _b58decode(cid)
-        elif cid.startswith("b"):                                       # CIDv1, base32
+        elif cid.startswith("b"):
             raw = base64.b32decode(cid[1:].upper() + "=" * (-len(cid[1:]) % 8))
             if raw[0] != 1:
                 raise ValueError
-            _, i = _read_varint(raw, 1)          # codec (dag-pb or raw)
+            _, i = _read_varint(raw, 1)
             mh = raw[i:]
         else:
             raise ValueError
-        if mh[:2] != b"\x12\x20" or len(mh) != 34:                      # sha2-256 only
+        if mh[:2] != b"\x12\x20" or len(mh) != 34:
             raise ValueError
         return mh[2:]
     except Exception:
@@ -122,24 +123,52 @@ def verify_cid(cid: str, content: bytes) -> bool:
             or hmac.compare_digest(want, hashlib.sha256(content).digest()))
 
 
+def is_valid_cid(cid: str) -> bool:
+    try:
+        _digest_of_cid(cid)
+        return True
+    except IPFSError:
+        return False
+
+
 # ------------------------------------------------------------- providers ----
 class IPFSClient:
     def __init__(self, s: Settings):
+        if s.ipfs_provider == "local":
+            raise IPFSError("The local IPFS provider has been removed; use kubo, pinata or mock")
         self.s = s
         self._mock: dict[str, bytes] = {}
-        self._cache: OrderedDict[str, PublicKeys] = OrderedDict()   # CIDs are immutable -> safe to cache
+        self._cache: OrderedDict[str, PublicKeys] = OrderedDict()
         self._lock = threading.Lock()
         self.cache_dir = s.ipfs_cache or s.db_path + ".blocks"
 
     def _path(self, cid: str) -> str:
         return os.path.join(self.cache_dir, cid)
 
-    def _save(self, cid: str, data: bytes) -> None:
+    def _save_cache(self, cid: str, data: bytes) -> None:
         os.makedirs(self.cache_dir, exist_ok=True)
         tmp = self._path(cid) + f".{threading.get_ident()}.tmp"
         with open(tmp, "wb") as f:
             f.write(data)
         os.replace(tmp, self._path(cid))
+
+    def _drop_cache(self, cid: str) -> None:
+        try:
+            os.remove(self._path(cid))
+        except OSError:
+            pass
+        with self._lock:
+            self._cache.pop(cid, None)
+
+    def _cluster_pin(self, cid: str) -> None:
+        if not self.s.cluster_api:
+            return
+        r = httpx.post(
+            f"{self.s.cluster_api.rstrip('/')}/pins/{cid}",
+            params={"replication_factor_min": self.s.ipfs_replicas,
+                    "replication_factor_max": self.s.ipfs_replicas},
+            timeout=self.s.ipfs_timeout)
+        r.raise_for_status()
 
     def add(self, data: bytes) -> str:
         """Pin `data`, return its CID. The CID is also computed locally and must match."""
@@ -148,9 +177,6 @@ class IPFSClient:
         try:
             if p == "mock":
                 self._mock[local] = data
-                return local
-            if p == "local":
-                self._save(local, data)
                 return local
             if p == "pinata":
                 if not self.s.pinata_jwt:
@@ -168,20 +194,49 @@ class IPFSClient:
                                files={"file": ("qmail.json", data)}, timeout=self.s.ipfs_timeout)
                 r.raise_for_status()
                 remote = r.json().get("Hash")
+                self._cluster_pin(local)
             else:
                 raise IPFSError(f"unknown IPFS provider {p!r}")
         except IPFSError:
             raise
         except Exception as e:
             raise IPFSError(f"upload failed: {e}") from e
-        if remote and remote != local:      # provider hashed something other than what we sent
+        if remote and remote != local:
             raise IPFSError(f"provider returned CID {remote}, expected {local}")
-        self._save(local, data)
+        self._save_cache(local, data)
         return local
 
+    def unpin(self, cid: str) -> None:
+        """Unpin a block and garbage-collect it. Copies held by others cannot be erased."""
+        _digest_of_cid(cid)
+        self._drop_cache(cid)
+        p = self.s.ipfs_provider
+        try:
+            if p == "mock":
+                self._mock.pop(cid, None)
+                return
+            if self.s.cluster_api:
+                try:
+                    httpx.delete(f"{self.s.cluster_api.rstrip('/')}/pins/{cid}",
+                                 timeout=self.s.ipfs_timeout).raise_for_status()
+                except Exception:
+                    pass
+            if p == "kubo":
+                httpx.post(f"{self.s.kubo_api}/api/v0/pin/rm",
+                           params={"arg": cid, "recursive": "true"},
+                           timeout=self.s.ipfs_timeout)
+                httpx.post(f"{self.s.kubo_api}/api/v0/repo/gc", timeout=max(30.0, self.s.ipfs_timeout))
+            elif p == "pinata":
+                if self.s.pinata_jwt:
+                    httpx.delete(f"https://api.pinata.cloud/pinning/unpin/{cid}",
+                                 headers={"Authorization": f"Bearer {self.s.pinata_jwt}"},
+                                 timeout=self.s.ipfs_timeout)
+        except Exception as e:
+            raise IPFSError(f"unpin failed: {e}") from e
+
     def cat(self, cid: str) -> bytes:
-        """Download from the first gateway whose bytes hash to the CID."""
-        _digest_of_cid(cid)                                     # validates format early
+        """Download from cache, our node or a gateway, verifying bytes hash to CID."""
+        _digest_of_cid(cid)
         if self.s.ipfs_provider == "mock":
             data = self._mock.get(cid)
             if data is None:
@@ -194,14 +249,14 @@ class IPFSClient:
                 data = f.read()
             if verify_cid(cid, data):
                 return data
+            self._drop_cache(cid)
         except OSError:
             pass
         errors = []
-        if self.s.ipfs_provider == "local":
-            raise IPFSError("content missing or tampered in the local store")
-        if self.s.ipfs_provider == "kubo":          # ask our own node first
+        if self.s.ipfs_provider == "kubo":
             try:
-                r = httpx.post(f"{self.s.kubo_api}/api/v0/cat", params={"arg": cid}, timeout=self.s.ipfs_timeout)
+                r = httpx.post(f"{self.s.kubo_api}/api/v0/cat", params={"arg": cid},
+                               timeout=self.s.ipfs_timeout)
                 r.raise_for_status()
                 if verify_cid(cid, r.content):
                     return r.content
@@ -210,11 +265,12 @@ class IPFSClient:
                 errors.append(f"kubo: {e}")
         for gw in self.s.ipfs_gateways:
             try:
-                r = httpx.get(gw.rstrip("/") + "/" + cid, timeout=self.s.ipfs_timeout, follow_redirects=True)
+                r = httpx.get(gw.rstrip("/") + "/" + cid, timeout=self.s.ipfs_timeout,
+                              follow_redirects=False)
                 r.raise_for_status()
                 if verify_cid(cid, r.content):
                     return r.content
-                errors.append(f"{gw}: content does not match CID")    # lying gateway: try the next one
+                errors.append(f"{gw}: content does not match CID")
             except Exception as e:
                 errors.append(f"{gw}: {e}")
         raise IPFSError("no gateway returned valid content: " + "; ".join(errors))
@@ -235,9 +291,7 @@ def _c() -> IPFSClient:
     return _client
 
 
-# ------------------------------------------------------------- messages -----
 def upload_blob(data: bytes) -> str:
-    """Pin an already-encrypted message and return its CID."""
     return _c().add(data)
 
 
@@ -245,9 +299,38 @@ def fetch_blob(cid: str) -> bytes:
     return _c().cat(cid)
 
 
-# ----------------------------------------------------- the two functions -----
+def fetch_blob_verified(cid: str) -> bytes:
+    data = _c().cat(cid)
+    if not verify_cid(cid, data):
+        raise IPFSError("content does not match CID")
+    return data
+
+
+def unpin_blob(cid: str) -> None:
+    _c().unpin(cid)
+
+
+def parse_key_bundle(raw: bytes) -> PublicKeys:
+    try:
+        j = json.loads(raw)
+        keys = PublicKeys(base64.b64decode(j["kyber_public_key"], validate=True),
+                          base64.b64decode(j["dilithium_public_key"], validate=True))
+        if j.get("v") != 1 or len(keys.kyber) != KEM_PUB_LEN or len(keys.dilithium) != DSA_PUB_LEN:
+            raise ValueError
+        return keys
+    except Exception:
+        raise IPFSError("key bundle is malformed") from None
+
+
+def upload_key_bundle(raw: bytes) -> str:
+    """Pin a client-built (and signed, when provided) key bundle exactly as sent."""
+    parse_key_bundle(raw)
+    if len(raw) > MAX_SINGLE_BLOCK:
+        raise IPFSError("key bundle too large")
+    return _c().add(raw)
+
+
 def upload_keys_to_ipfs(kyber_key: bytes, dilithium_key: bytes) -> str:
-    """Bundle both public keys as JSON, pin it, return the CID."""
     if len(kyber_key) != KEM_PUB_LEN or len(dilithium_key) != DSA_PUB_LEN:
         raise IPFSError("unexpected public key size")
     bundle = json.dumps({
@@ -259,7 +342,6 @@ def upload_keys_to_ipfs(kyber_key: bytes, dilithium_key: bytes) -> str:
 
 
 def fetch_keys_from_ipfs(cid: str) -> PublicKeys:
-    """Download the bundle for `cid`, verify hash == CID, parse and size-check the keys."""
     c = _c()
     with c._lock:
         hit = c._cache.get(cid)
@@ -267,14 +349,7 @@ def fetch_keys_from_ipfs(cid: str) -> PublicKeys:
             c._cache.move_to_end(cid)
             return hit
     raw = c.cat(cid)
-    try:
-        j = json.loads(raw)
-        keys = PublicKeys(base64.b64decode(j["kyber_public_key"], validate=True),
-                          base64.b64decode(j["dilithium_public_key"], validate=True))
-        if j.get("v") != 1 or len(keys.kyber) != KEM_PUB_LEN or len(keys.dilithium) != DSA_PUB_LEN:
-            raise ValueError
-    except Exception:
-        raise IPFSError("key bundle is malformed") from None
+    keys = parse_key_bundle(raw)
     with c._lock:
         c._cache[cid] = keys
         while len(c._cache) > 2048:
@@ -282,5 +357,5 @@ def fetch_keys_from_ipfs(cid: str) -> PublicKeys:
     return keys
 
 
-uploadKeysToIPFS = upload_keys_to_ipfs      # names as requested
+uploadKeysToIPFS = upload_keys_to_ipfs
 fetchKeysFromIPFS = fetch_keys_from_ipfs

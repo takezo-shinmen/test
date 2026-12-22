@@ -34,3 +34,24 @@ a:hover {
 button {
   font-family: inherit;
 }
+
+/* Preferences: theme, font size, compact mode and motion. */
+html.theme-classic {
+  --theme-accent: #7c9cff;
+}
+html.theme-classic .app-wrap { filter: hue-rotate(-28deg) saturate(0.85); }
+html.theme-minimal .app-wrap { filter: saturate(0.25) contrast(0.95); }
+html.theme-minimal .bg, html.theme-minimal .glass::before { display: none; }
+html.font-small { font-size: 14px; }
+html.font-medium { font-size: 16px; }
+html.font-large { font-size: 19px; }
+html.compact-mode .email-list .erow { padding-top: 0.3rem; padding-bottom: 0.3rem; }
+html.compact-mode .sidebar .nav-btn { padding-top: 0.3rem; padding-bottom: 0.3rem; }
+html.no-anim *, html.no-anim *::before, html.no-anim *::after {
+  animation: none !important;
+  transition: none !important;
+  scroll-behavior: auto !important;
+}
+.compose-attachments { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-top: 0.5rem; }
+.compose-file-list { font-size: 0.8rem; opacity: 0.85; }
+.compose-limits { font-size: 0.75rem; opacity: 0.65; margin-top: 0.25rem; }

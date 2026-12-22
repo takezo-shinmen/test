@@ -4,7 +4,7 @@ import { NAV_ITEMS } from '../types';
 import './Sidebar.css';
 
 export function Sidebar() {
-  const { activeCategory, setActiveCategory, setComposing, emails, setShowAboutQP } = useEmailStore();
+  const { activeCategory, setActiveCategory, setComposing, emails, setShowAboutQP, setShowPreferences } = useEmailStore();
   const [brandStyle, setBrandStyle] = useState<CSSProperties>({});
   const [isClicked, setIsClicked] = useState(false);
 
@@ -44,9 +44,13 @@ export function Sidebar() {
           </button>
         ))}
       </nav>
+      <button className="nav-btn" onClick={() => setShowPreferences(true)} aria-label="Open preferences" title="Preferences">
+        <span className="ni" aria-hidden="true">⚙</span>
+        <span>Preferences</span>
+      </button>
       <div className="sb-foot" aria-hidden="true">
         <span className="pulse-dot sm" />
-        <span>Entangled</span>
+        <span>Encrypted</span>
       </div>
     </aside>
   );

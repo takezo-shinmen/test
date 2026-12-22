@@ -24,11 +24,13 @@ export function EmailList() {
     setEmails,
     refreshing,
     setRefreshing,
+    preferences,
   } = useEmailStore();
 
   const [showDropdown, setShowDropdown] = useState(false);
   const [accountSearch, setAccountSearch] = useState('');
   const syncingRef = useRef(false);
+  const lastUnreadRef = useRef(0);
   const dropdownRef = useRef<HTMLDivElement>(null);
   const activeAccountRef = useRef(activeAccount);
   const currentEmails = emails[activeCategory] || [];
@@ -46,9 +48,16 @@ export function EmailList() {
     syncingRef.current = true;
     setRefreshing(true);
     try {
-      const { inbox, sent } = await mail.fetchMail(acc.email);
-      if (activeAccountRef.current?.email === acc.email)
-        setEmails({ inbox, sent, all: [...inbox, ...sent].sort((a, b) => b.time.localeCompare(a.time)), spam: [] });
+      const { inbox, sent, requests } = await mail.fetchMail(acc.email);
+      if (activeAccountRef.current?.email === acc.email) {
+        setEmails({ inbox, sent, requests, all: [...inbox, ...sent, ...requests].sort((a, b) => b.time.localeCompare(a.time)) });
+        const prefs = useEmailStore.getState().preferences;
+        const unread = inbox.filter((e) => !e.read).length;
+        if (prefs.notifications && 'Notification' in window && Notification.permission === 'granted' && unread > lastUnreadRef.current && inbox[0]) {
+          try { new Notification('New Q-Mail message', { body: `${inbox[0].from}: ${inbox[0].subject}`, silent: !prefs.soundEffects }); } catch { /* ignore */ }
+        }
+        lastUnreadRef.current = unread;
+      }
     } catch (e) {
       if (e instanceof mail.AuthError) {
         logout();
@@ -306,7 +315,7 @@ export function EmailList() {
               <div className="efrom">{e.from}</div>
               <div className="emid">
                 <span className="esubj">{e.subject}</span>
-                <span className="eprev"> — {e.preview}</span>
+                {preferences.previewPane && <span className="eprev"> — {e.preview}</span>}
               </div>
               {e.attachment && <span className="attachment-indicator" aria-label="Has attachment">📎</span>}
             </div>
