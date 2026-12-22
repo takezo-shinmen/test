@@ -1,0 +1,30 @@
+# Environment / secrets
+.env
+.env.*
+!.env.example
+!*.example
+
+# Logs
+*.log
+
+# Databases
+*.db
+*.db-wal
+*.db-shm
+
+# Python
+__pycache__/
+.pytest_cache/
+.venv/
+
+# Node / frontend
+node_modules/
+dist/
+
+# Editor / OS
+.DS_Store
+.vscode/
+.idea/
+
+# IPFS / local block data
+*.blocks/

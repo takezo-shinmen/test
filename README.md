@@ -71,6 +71,24 @@ Not decentralised / trust still required:
 | `Dockerfile`, `docker-compose.yml` | PostgreSQL + Redis + Kubo + IPFS Cluster + backend |
 | `.github/workflows/ci.yml` | Backend tests, frontend lint/test/audit/build, two-server E2E |
 
+## Configuration
+
+Only the `*.example` files are committed; real `.env` files, logs and databases
+are git-ignored. There are four example environment files:
+
+| File | Used by | Purpose |
+|---|---|---|
+| `.env.example` (root) | `docker compose up --build` | Compose-wide settings interpolated by `docker-compose.yml`: database/cluster secrets, server secret, domain, and the Vite build args baked into the frontend image |
+| `backend/.env.example` | Local single-machine backend | SQLite fallback, localhost Kubo, `QMAIL_ENV=development`; documents every backend variable read in code (with defaults and production-required markers). Copy to `backend/.env` |
+| `backend/.env.docker.example` | Backend inside the Compose network | Production-mode settings using Compose host names (`postgres`, `redis`, `kubo0..2`, `cluster0`) |
+| `frontend/.env.example` | Vite dev server / local builds | `VITE_*` settings (dev backend host, Sepolia registry, IPFS gateways); copy to `frontend/.env` for local development |
+
+The root file uses `POSTGRES_PASSWORD` and `CLUSTER_SECRET` without the `QMAIL_`
+prefix because those values configure the official `postgres` and
+`ipfs-cluster` container images directly; `docker-compose.yml` interpolates
+them into the backend's `QMAIL_DATABASE_URL` and `QMAIL_CLUSTER_SECRET`.
+Settings consumed only by the backend keep the `QMAIL_` prefix.
+
 ## Run one server locally
 
 Prerequisites: Python 3.11+, Node 22+, and an IPFS provider (Kubo daemon or
@@ -338,6 +356,10 @@ No remote release artifact was published from this environment; publish the
 - **Password changes are not replicated** to already-provisioned backup accounts.
 - **No spam filtering**, no HTML mail rendering, and a browser bundle-size
   warning from viem (~680 KB JS, ~215 KB gzip).
+
+## License
+
+MIT — see [LICENSE](LICENSE).
 
 ## Verification report (phase acceptance)
 

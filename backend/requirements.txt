@@ -3,7 +3,6 @@ uvicorn[standard]==0.58.0
 httpx==0.29.0
 pydantic==2.14.4
 cryptography==51.0.1
-kyber-py==1.2.0
 dilithium-py==1.5.1
 SQLAlchemy[asyncio]==2.1.10
 asyncpg==0.32.0
@@ -11,6 +10,6 @@ aiosqlite==0.22.1
 alembic==1.20.1
 redis==8.2.1
 eth-account==0.14.0
+eth-abi==6.0.0
+eth-utils==6.0.0
 python-dotenv==1.2.4
-pytest==9.2.0
-pytest-asyncio==1.5.0
